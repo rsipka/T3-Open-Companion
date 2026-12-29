@@ -1,0 +1,48 @@
+import pytest
+
+from companion.demo import Demo
+from companion.t3 import T3, catalog, snapshot
+from companion.transport import Session
+
+
+def test_snapshot():
+    m = snapshot("4.992000,-0.002000,0.009984,0.1,0.24,2.1,1.9,24.2")
+    assert m.amps == -0.002 and m.ohms == 2496 and m.watt_hours == 0.24
+    assert snapshot("5,-0.000999,0,0,0,0,0,21").ohms is None
+
+
+@pytest.mark.parametrize(
+    "line", ["", "-200", "0,0,1", "0,1,nan,3,4,5,6,7", "0,1,2,3,4,5,6,9.91E37"]
+)
+def test_bad_samples(line):
+    with pytest.raises(ValueError):
+        snapshot(line)
+
+
+def test_catalog():
+    assert catalog('1024,256,"meas.bin,F,128","folder,D,0","events.old,F,52"') == {
+        "meas.bin": 128,
+        "events.old": 52,
+    }
+    assert catalog("0,256") == {}
+    with pytest.raises(ValueError):
+        catalog('0,256,"../ota,F,44"')
+
+
+async def test_download():
+    demo = Demo()
+    t3 = T3(Session(demo))
+    name, size = next(iter((await t3.files()).items()))
+    seen = []
+    assert await t3.download(name, size, seen.append) == demo.logs[name]
+    assert seen[0] == 96 and seen[-1] == size
+    with pytest.raises(ValueError):
+        await t3.download(name, size - 1, seen.append)
+
+
+async def test_short_chunk():
+    demo = Demo()
+    demo.logs = {"x": b"abc"}
+    demo.reply = lambda cmd: '0,32,"x,F,3"' if cmd.startswith("MMEM:CAT") else "1,1,41"
+    with pytest.raises(ValueError):
+        await T3(Session(demo)).download("x", 3, print)

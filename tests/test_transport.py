@@ -1,0 +1,105 @@
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from companion.transport import RX, TX, Nordic, Session, Tcp, encode
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "*RST", "*IDN?;*CLS", "MEAS?\n*RST", "A?\x7f", "A" * 256 + "?", "µ?"]
+)
+def test_console(bad):
+    with pytest.raises(ValueError):
+        encode(bad)
+
+
+async def test_loopback():
+    seen = []
+
+    async def gateway(reader, writer):
+        try:
+            for reply in [b"one\r\n", b"two\n"]:
+                seen.append(await reader.readline())
+                writer.write(reply[:1])
+                await asyncio.sleep(0.01)
+                writer.write(reply[1:])
+                await writer.drain()
+        finally:
+            writer.close()
+
+    async with await asyncio.start_server(gateway, "127.0.0.1", 0) as server:
+        link = Tcp("127.0.0.1", server.sockets[0].getsockname()[1])
+        await link.open()
+        session = Session(link)
+        assert await asyncio.gather(session.query("A?"), session.query("B?")) == [
+            "one",
+            "two",
+        ]
+        assert seen == [b"A?\n", b"B?\n"]
+        with pytest.raises(ConnectionError):
+            await session.query("C?")
+        assert session.closed
+
+
+async def test_nordic(monkeypatch):
+    client = AsyncMock()
+    factory = MagicMock(return_value=client)
+    monkeypatch.setattr("companion.transport.BleakClient", factory)
+    link = Nordic("demo")
+    await link.open()
+    client.start_notify.assert_awaited_once_with(TX, link.receive)
+    session = Session(link)
+    command = 'MMEM:DATA:HEX? "/log/meas.bin",0,96'
+    task = asyncio.create_task(session.query(command))
+    await asyncio.sleep(0)
+    for chunk in (b"1,", b"1,FF\r", b"\n"):
+        link.receive(None, chunk)
+    assert await task == "1,1,FF"
+    calls = client.write_gatt_char.await_args_list
+    assert all(
+        c.args[0] == RX and len(c.args[1]) <= 20 and not c.kwargs["response"]
+        for c in calls
+    )
+    assert b"".join(c.args[1] for c in calls) == encode(command)
+    factory.call_args.kwargs["disconnected_callback"](None)
+    with pytest.raises(ConnectionError):
+        await session.query("*IDN?")
+
+
+async def test_timeout_poisons_session():
+    link = AsyncMock()
+    link.reader = asyncio.StreamReader()
+    session = Session(link, timeout=0.01)
+    with pytest.raises(TimeoutError):
+        await session.query("A?")
+    link.reader.feed_data(b"late\n")
+    with pytest.raises(ConnectionError):
+        await session.query("B?")
+    link.close.assert_awaited_once()
+    link.send.assert_awaited_once_with(b"A?\n")
+
+
+async def test_set_readback():
+    link = AsyncMock()
+    link.reader = asyncio.StreamReader()
+    link.reader.feed_data(b"HERO\n\n")
+    session = Session(link)
+    assert await session.query("DISP:HOME?", write="DISP:HOME HERO") == "HERO"
+    assert await session.query("Q?") == ""
+    assert [c.args[0] for c in link.send.await_args_list] == [
+        b"DISP:HOME HERO\n",
+        b"DISP:HOME?\n",
+        b"Q?\n",
+    ]
+
+
+@pytest.mark.parametrize("reply", [b"Port already in use\r\n", b"partial"])
+async def test_busy_or_incomplete(reply):
+    link = AsyncMock()
+    link.reader = asyncio.StreamReader()
+    link.reader.feed_data(reply)
+    link.reader.feed_eof()
+    with pytest.raises(ConnectionError):
+        await Session(link).query("*IDN?")
+    link.close.assert_awaited_once()

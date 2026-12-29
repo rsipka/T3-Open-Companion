@@ -1,0 +1,111 @@
+"""One LF-delimited request/reply stream per connection."""
+
+import asyncio
+import re
+from contextlib import suppress
+
+from bleak import BleakClient, BleakScanner
+
+SERVICE, RX, TX = (f"6e40000{i}-b5a3-f393-e0a9-e50e24dcca9e" for i in range(1, 4))
+
+
+async def discover():
+    results = await BleakScanner.discover(timeout=5, return_adv=True)
+    return [
+        (
+            f"{adv.local_name or dev.name or 'NUS'}   ·   {dev.address}   ·   {adv.rssi} dBm",
+            dev,
+        )
+        for dev, adv in results.values()
+        if SERVICE in adv.service_uuids
+        or "T3_MTR" in (adv.local_name or dev.name or "").upper()
+    ]
+
+
+def encode(command, query=True):
+    if not re.fullmatch(r"[ -~]{1,256}", command) or ";" in command:
+        raise ValueError("Use one printable ASCII command, up to 256 characters.")
+    if not command.strip() or command.split()[0].endswith("?") != query:
+        raise ValueError("Enter a query such as *IDN?")
+    return (command + "\n").encode("ascii")
+
+
+class Session:
+    def __init__(self, link, timeout=5):
+        self.link = link
+        self.lock = asyncio.Lock()
+        self.timeout = timeout
+        self.closed = False
+
+    async def close(self):
+        if not self.closed:
+            self.closed = True
+            with suppress(Exception):
+                await asyncio.wait_for(self.link.close(), 4)
+
+    async def query(self, command, *, write=None):
+        # Keep a setter and its verification together. Never replay a failed request.
+        payload = encode(command)
+        setter = encode(write, False) if write is not None else None
+        async with self.lock:
+            if self.closed:
+                raise ConnectionError("Session closed")
+            try:
+                async with asyncio.timeout(self.timeout):
+                    if setter:
+                        await self.link.send(setter)
+                    await self.link.send(payload)
+                    line = await self.link.reader.readline()
+                    if not line.endswith(b"\n"):
+                        raise ConnectionError("Connection lost during reply")
+                    reply = line[:-1].removesuffix(b"\r").decode("ascii")
+                    if reply == "Port already in use":
+                        raise ConnectionError("Gateway is in use by another client")
+                    return reply
+            except BaseException:
+                # After a timeout even a complete late line is unsafe to reuse.
+                await self.close()
+                raise
+
+
+class Tcp:
+    def __init__(self, host, port):
+        self.host, self.port = host, port
+        self.writer = None
+
+    async def open(self):
+        self.reader, self.writer = await asyncio.open_connection(self.host, self.port)
+
+    async def send(self, data):
+        self.writer.write(data)
+        await self.writer.drain()
+
+    async def close(self):
+        if self.writer:
+            self.writer.close()
+            await self.writer.wait_closed()
+
+
+class Nordic:
+    def __init__(self, device):
+        self.reader = asyncio.StreamReader()
+        self.client = BleakClient(
+            device, disconnected_callback=lambda _: self.reader.feed_eof()
+        )
+
+    async def open(self):
+        await self.client.connect()
+        await self.client.start_notify(TX, self.receive)
+
+    def receive(self, _, data):
+        if not self.reader.at_eof() and not self.reader.exception():
+            self.reader.feed_data(data)
+
+    async def send(self, data):
+        for start in range(0, len(data), 20):
+            await self.client.write_gatt_char(
+                RX, data[start : start + 20], response=False
+            )
+
+    async def close(self):
+        await self.client.disconnect()

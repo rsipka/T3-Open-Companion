@@ -1,0 +1,568 @@
+import asyncio
+import csv
+import sys
+import time
+from collections import deque
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pyqtgraph as pg
+import qasync
+from PySide6 import QtWidgets as W
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer
+
+from .demo import Demo
+from .t3 import SETTINGS, T3, Sample
+from .transport import Nordic, Session, Tcp, discover
+
+METRICS = {
+    "volts": ("Voltage", "V", "#6ae2cb", 6),
+    "amps": ("Current", "A", "#81bcff", 6),
+    "watts": ("Power", "W", "#ffc67a", 6),
+    "watt_hours": ("Energy", "Wh", "#cbb4ff", 6),
+    "ohms": ("Resistance", "Ω", "#ff9c95", 4),
+    "celsius": ("Temperature", "°C", "#e3eaf3", 1),
+}
+
+
+def row(parent, *items):
+    layout = W.QHBoxLayout()
+    parent.addLayout(layout)
+    for item in items:
+        if item is None:
+            layout.addStretch()
+        else:
+            layout.addWidget(item)
+
+
+def combo(items):
+    widget = W.QComboBox()
+    widget.addItems(items)
+    return widget
+
+
+def button(text, action):
+    widget = W.QPushButton(text)
+    widget.clicked.connect(lambda: action())
+    return widget
+
+
+class Window(W.QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("ATORCH  /  T3 Companion")
+        self.resize(1060, 730)
+        self.jobs = set()
+        self.meter = None
+        self.recording = None
+        self.closing = False
+        self.disconnecting = False
+        self.done = asyncio.Event()
+        self.history = deque(maxlen=600)
+        root = W.QWidget()
+        self.setCentralWidget(root)
+        layout = W.QVBoxLayout(root)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(14)
+        title = W.QLabel("T3  /  Companion")
+        title.setStyleSheet("font-size:21px;font-weight:700")
+        self.status = W.QLabel("Disconnected")
+        self.status.setTextFormat(Qt.PlainText)
+        row(layout, title, None, self.status)
+        self.mode = combo(["Bluetooth LE", "TCP gateway", "Simulator"])
+        self.devices = W.QComboBox()
+        self.devices.setMinimumWidth(280)
+        self.devices.setPlaceholderText("Scan for a nearby T3")
+        self.scan = button("Scan", lambda: self.run(self.search))
+        self.host = W.QLineEdit()
+        self.host.setPlaceholderText("Pi hostname or IP")
+        self.port = W.QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(5026)
+        self.connect_button = button("Connect", self.toggle)
+        self.connect_button.setObjectName("primary")
+        row(
+            layout,
+            self.mode,
+            self.devices,
+            self.scan,
+            self.host,
+            self.port,
+            None,
+            self.connect_button,
+        )
+        self.mode.currentIndexChanged.connect(self.mode_changed)
+        self.mode_changed()
+        self.tabs = W.QTabWidget()
+        layout.addWidget(self.tabs)
+        self.build_dashboard()
+        self.build_logs()
+        self.build_settings()
+        self.build_console()
+        self.message = W.QLabel("Select a connection or try the simulator.")
+        self.message.setTextFormat(Qt.PlainText)
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        self.controls(False)
+        self.setStyleSheet("""
+        QWidget {background:#101820;color:#dce7f0;font-size:14px}
+        QTabWidget::pane {border:1px solid #2b3c4b}
+        QTabBar::tab {border:0;background:#101820;padding:10px 19px;color:#90a8bd}
+        QTabBar::tab:selected {border-bottom:2px solid #6ae2cb;color:#6ae2cb}
+        QPushButton,QLineEdit,QComboBox,QSpinBox,QPlainTextEdit,QListWidget {
+            background:#1b2a38;border:1px solid #364b60;border-radius:5px;padding:7px}
+        QPushButton {padding:8px 15px;font-weight:600}
+        QPushButton:hover {background:#304659}
+        QPushButton#primary:enabled {background:#6ae2cb;color:#10242a}
+        QWidget:disabled {color:#738496}
+        QListWidget::item {padding:10px}
+        QListWidget::item:selected {background:#24526a}
+        QProgressBar {border:1px solid #31495a;text-align:center}
+        QProgressBar::chunk {background:#246b6b}
+        """)
+
+    def page(self, name):
+        widget = W.QWidget()
+        self.tabs.addTab(widget, name)
+        layout = W.QVBoxLayout(widget)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        return layout
+
+    def build_dashboard(self):
+        layout = self.page("Live")
+        grid = W.QGridLayout()
+        layout.addLayout(grid)
+        self.values = {}
+        for i, (key, (name, unit, color, _)) in enumerate(METRICS.items()):
+            card = W.QFrame()
+            card.setStyleSheet("background:#192632;border-radius:6px")
+            box = W.QVBoxLayout(card)
+            box.addWidget(W.QLabel(f"{name}   /   {unit}"))
+            label = W.QLabel("—")
+            label.setStyleSheet(f"font-size:25px;font-weight:600;color:{color}")
+            box.addWidget(label)
+            self.values[key] = label
+            grid.addWidget(card, i // 3, i % 3)
+            grid.setColumnStretch(i % 3, 1)
+        self.channels = []
+        self.charts = []
+        self.curves = []
+        self.rate = combo(["250 ms", "500 ms", "1000 ms", "2000 ms"])
+        self.rate.setCurrentIndex(1)
+        self.record = button("Record CSV…", self.toggle_record)
+        for i in range(2):
+            channel = combo([m[0] for m in METRICS.values()])
+            channel.setCurrentIndex(i)
+            channel.currentIndexChanged.connect(self.redraw)
+            self.channels.append(channel)
+        row(
+            layout,
+            W.QLabel("Traces"),
+            *self.channels,
+            None,
+            W.QLabel("Poll delay"),
+            self.rate,
+            self.record,
+        )
+        for i in range(2):
+            chart = pg.PlotWidget(background="#101820")
+            chart.showGrid(x=True, y=True, alpha=0.18)
+            chart.setMenuEnabled(False)
+            chart.setMinimumHeight(105)
+            self.charts.append(chart)
+            self.curves.append(chart.plot())
+            layout.addWidget(chart, 1)
+        self.charts[1].setLabel("bottom", "Elapsed", units="s")
+        self.charts[1].setXLink(self.charts[0])
+        self.redraw()
+
+    def build_logs(self):
+        layout = self.page("Device logs")
+        self.refresh = button("List files", lambda: self.run(self.list_files))
+        self.save = button("Download original…", lambda: self.run(self.download))
+        row(
+            layout,
+            W.QLabel("/log   •   Original device files"),
+            None,
+            self.refresh,
+            self.save,
+        )
+        self.files = W.QListWidget()
+        layout.addWidget(self.files)
+        self.progress = W.QProgressBar()
+        self.progress.setValue(0)
+        layout.addWidget(self.progress)
+        layout.addWidget(
+            W.QLabel(
+                "For consistent downloads, use a closed log. Active files may grow or rotate."
+            )
+        )
+
+    def build_settings(self):
+        layout = self.page("Display")
+        layout.addWidget(
+            W.QLabel(
+                "Read the instrument first. Each change requires confirmation and is checked by readback."
+            )
+        )
+        self.read_settings = button(
+            "Read from T3", lambda: self.run(self.load_settings)
+        )
+        row(layout, self.read_settings, None)
+        self.options = {}
+        for key, name in zip(SETTINGS, ["Home layout", "Rotation"]):
+            select = combo(SETTINGS[key])
+            apply = button("Apply…", lambda k=key: self.run(self.apply_setting, k))
+            self.options[key] = (select, apply)
+            row(layout, W.QLabel(name), None, select, apply)
+        layout.addStretch()
+
+    def build_console(self):
+        layout = self.page("SCPI console")
+        layout.addWidget(
+            W.QLabel(
+                "Single queries only. Some queries consume events or clear status registers."
+            )
+        )
+        self.output = W.QPlainTextEdit()
+        self.output.setReadOnly(True)
+        self.output.setMaximumBlockCount(500)
+        layout.addWidget(self.output)
+        self.command = W.QLineEdit("*IDN?")
+        self.send = button("Query", lambda: self.run(self.ask))
+        self.command.returnPressed.connect(self.send.click)
+        row(layout, self.command, self.send)
+
+    def mode_changed(self):
+        for widget in (self.devices, self.scan):
+            widget.setVisible(self.mode.currentIndex() == 0)
+        for widget in (self.host, self.port):
+            widget.setVisible(self.mode.currentIndex() == 1)
+
+    def controls(self, online):
+        for widget in (self.mode, self.devices, self.scan, self.host, self.port):
+            widget.setEnabled(not online)
+        for widget in (
+            self.record,
+            self.refresh,
+            self.read_settings,
+            self.send,
+            self.command,
+        ):
+            widget.setEnabled(online)
+        self.save.setEnabled(False)
+        self.files.clear()
+        for select, apply in self.options.values():
+            select.setCurrentIndex(-1)
+            select.setEnabled(False)
+            apply.setEnabled(False)
+        self.connect_button.setText("Disconnect" if online else "Connect")
+
+    def run(self, func, *args):
+        if not self.closing:
+            task = asyncio.create_task(self.guarded(func, *args))
+            self.jobs.add(task)
+            task.add_done_callback(self.jobs.discard)
+
+    async def guarded(self, func, *args):
+        try:
+            await func(*args)
+        except Exception as exc:  # noqa: BLE001 - handle platform-specific BLE errors at the UI boundary
+            self.message.setText(str(exc) or type(exc).__name__)
+            if self.meter and (self.meter.session.closed or func == self.poll):
+                await self.disconnect()
+
+    async def search(self):
+        self.scan.setEnabled(False)
+        self.mode.setEnabled(False)
+        self.connect_button.setEnabled(False)
+        self.devices.clear()
+        self.message.setText("Scanning for five seconds…")
+        try:
+            for label, device in await discover():
+                self.devices.addItem(label, device)
+            self.devices.setCurrentIndex(0)
+            self.message.setText(
+                f"{self.devices.count()} candidate(s) found. Check the address before connecting."
+            )
+        finally:
+            for widget in (self.scan, self.mode, self.connect_button):
+                widget.setEnabled(True)
+
+    def toggle(self):
+        self.connect_button.setEnabled(False)
+        self.run(self.disconnect if self.meter else self.connect_meter)
+
+    async def connect_meter(self):
+        session = None
+        self.controls(True)
+        self.tabs.setEnabled(False)
+        self.status.setText("Connecting…")
+        try:
+            match self.mode.currentIndex():
+                case 0:
+                    if not self.devices.currentData():
+                        raise ValueError("Scan and select a T3 first.")
+                    link = Nordic(self.devices.currentData())
+                case 1:
+                    if not self.host.text().strip():
+                        raise ValueError("Enter a gateway hostname.")
+                    link = Tcp(self.host.text().strip(), self.port.value())
+                case _:
+                    link = Demo()
+            session = Session(link)
+            meter = T3(session)
+            async with asyncio.timeout(20):
+                await link.open()
+                identity = await meter.identify()
+            self.status.setText(identity)
+            self.output.appendPlainText("Connected • " + identity)
+            self.history.clear()
+            self.redraw()
+            self.start = time.monotonic()
+            self.message.setText(
+                "Current as reported by firmware • no zero or polarity correction"
+            )
+            self.meter = meter
+            self.run(self.poll)
+        finally:
+            if not self.meter:
+                if session:
+                    await session.close()
+                self.controls(False)
+                self.status.setText("Disconnected")
+            self.connect_button.setEnabled(True)
+            self.tabs.setEnabled(True)
+
+    async def disconnect(self):
+        meter, self.meter = self.meter, None
+        if not meter:
+            return
+        self.disconnecting = True
+        self.connect_button.setEnabled(False)
+        self.tabs.setEnabled(False)
+        others = self.jobs - {asyncio.current_task()}
+        for job in others:
+            job.cancel()
+        await asyncio.gather(*others, return_exceptions=True)
+        await meter.session.close()
+        self.stop_record()
+        self.controls(False)
+        self.tabs.setEnabled(True)
+        self.status.setText("Disconnected")
+        for label in self.values.values():
+            label.setText("—")
+        self.connect_button.setEnabled(True)
+        self.disconnecting = False
+
+    async def poll(self):
+        errors = 0
+        while self.meter:
+            try:
+                sample = await self.meter.read()
+            except ValueError as exc:
+                errors += 1
+                for label in self.values.values():
+                    label.setText("—")
+                self.message.setText(str(exc))
+                if errors >= 3:
+                    await self.disconnect()
+                    return
+            else:
+                if errors:
+                    self.message.setText("Measurements resumed")
+                errors = 0
+                self.show_sample(sample)
+            await asyncio.sleep(int(self.rate.currentText().split()[0]) / 1000)
+
+    def show_sample(self, sample):
+        self.history.append((time.monotonic() - self.start, sample))
+        for key, label in self.values.items():
+            value = getattr(sample, key)
+            label.setText("—" if value is None else f"{value:.{METRICS[key][3]}f}")
+        self.redraw()
+        if self.recording:
+            try:
+                self.writer.writerow([datetime.now(UTC).isoformat(), *sample])
+                self.recording.flush()
+                self.rows += 1
+                self.record.setText(f"Stop CSV  •  {self.rows}")
+            except OSError as exc:
+                self.message.setText(str(exc))
+                self.stop_record()
+
+    def redraw(self):
+        for channel, chart, curve in zip(self.channels, self.charts, self.curves):
+            key = list(METRICS)[channel.currentIndex()]
+            name, unit, color, _ = METRICS[key]
+            chart.setLabel("left", name, units=unit, color=color)
+            y = [getattr(sample, key) for _, sample in self.history]
+            curve.setData(
+                [t for t, _ in self.history],
+                [float("nan") if v is None else v for v in y],
+                pen=pg.mkPen(color, width=2),
+                connect="finite",
+            )
+
+    async def dialog(self, box):
+        # A nested Qt exec() would re-enter asyncio while BLE is active.
+        future = asyncio.get_running_loop().create_future()
+        box.finished.connect(
+            lambda result: None if future.done() else future.set_result(result)
+        )
+        box.open()
+        try:
+            return await future
+        finally:
+            box.hide()
+            box.deleteLater()
+
+    async def destination(self, name):
+        box = W.QFileDialog(self, "Save file")
+        box.setOption(W.QFileDialog.DontUseNativeDialog)
+        box.setAcceptMode(W.QFileDialog.AcceptSave)
+        box.setOption(W.QFileDialog.DontConfirmOverwrite)
+        box.selectFile(name)
+        if await self.dialog(box):
+            path = Path(box.selectedFiles()[0])
+            if path.exists():
+                raise ValueError("File already exists. Choose a new filename.")
+            return path
+
+    def toggle_record(self):
+        if self.recording:
+            self.stop_record()
+        else:
+            self.run(self.start_record)
+
+    async def start_record(self):
+        path = await self.destination(datetime.now().strftime("T3-%Y%m%d-%H%M%S.csv"))
+        if path:
+            try:
+                self.recording = path.open("x", encoding="utf8", newline="")
+                self.writer = csv.writer(self.recording)
+                self.writer.writerow(["utc", *Sample._fields])
+                self.recording.flush()
+                self.rows = 0
+                self.record.setText("Stop CSV")
+                self.message.setText(f"Recording to {path}")
+            except OSError:
+                self.stop_record()
+                raise
+
+    def stop_record(self):
+        if self.recording:
+            file, self.recording = self.recording, None
+            self.record.setText("Record CSV…")
+            try:
+                file.close()
+                if self.message.text().startswith("Recording to"):
+                    self.message.setText(f"Saved {self.rows} rows to {file.name}")
+            except OSError as exc:
+                self.message.setText(str(exc))
+
+    async def list_files(self):
+        self.files.clear()
+        self.save.setEnabled(False)
+        logs = await self.meter.files()
+        for name, size in logs.items():
+            item = W.QListWidgetItem(f"{name}     •     {size:,} bytes")
+            item.setData(Qt.UserRole, (name, size))
+            self.files.addItem(item)
+        self.files.setCurrentRow(0)
+        self.save.setEnabled(bool(logs))
+        self.message.setText(f"{len(logs)} files returned by the device")
+
+    async def download(self):
+        item = self.files.currentItem()
+        if not item:
+            return
+        name, size = item.data(Qt.UserRole)
+        path = await self.destination(name)
+        if not path:
+            return
+
+        self.refresh.setEnabled(False)
+        self.save.setEnabled(False)
+        self.progress.setRange(0, max(size, 1))
+        self.progress.setValue(0)
+        try:
+            data = await self.meter.download(name, size, self.progress.setValue)
+            if path.exists():
+                raise ValueError(
+                    "Destination appeared during download. Choose another filename."
+                )
+            target = QSaveFile(str(path))
+            if (
+                not target.open(QIODevice.WriteOnly)
+                or target.write(bytes(data)) != size
+                or not target.commit()
+            ):
+                raise OSError(target.errorString())
+            self.progress.setValue(max(size, 1))
+            self.message.setText(f"Saved {size:,} bytes to {path}")
+        finally:
+            self.refresh.setEnabled(True)
+            self.save.setEnabled(True)
+
+    async def load_settings(self):
+        for key, (select, apply) in self.options.items():
+            select.setCurrentText(await self.meter.setting(key))
+            select.setEnabled(True)
+            apply.setEnabled(True)
+        self.message.setText("Display settings loaded")
+
+    async def apply_setting(self, key):
+        value = self.options[key][0].currentText()
+        box = W.QMessageBox(
+            W.QMessageBox.Question,
+            "Change display",
+            f"Send {key} {value} to {self.status.text()}?",
+            W.QMessageBox.Yes | W.QMessageBox.Cancel,
+            self,
+        )
+        box.setDefaultButton(W.QMessageBox.Cancel)
+        if await self.dialog(box) == W.QMessageBox.Yes:
+            await self.meter.setting(key, value)
+            self.message.setText(f"Verified {key} {value}")
+
+    async def ask(self):
+        cmd = self.command.text().strip()
+        reply = await self.meter.query(cmd)
+        self.output.appendPlainText(f"> {cmd}\n{reply or '[empty reply]'}")
+
+    def closeEvent(self, event):
+        if not self.done.is_set():
+            event.ignore()
+            if not self.closing:
+                self.closing = True
+                self.setEnabled(False)
+                asyncio.create_task(self.shutdown())
+
+    async def shutdown(self):
+        if self.disconnecting:
+            await asyncio.gather(*self.jobs, return_exceptions=True)
+        elif self.meter:
+            await self.disconnect()
+        else:
+            for task in self.jobs:
+                task.cancel()
+            await asyncio.gather(*self.jobs, return_exceptions=True)
+        self.done.set()
+        self.close()
+
+
+def main():
+    app = W.QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setStyle("Fusion")
+    loop = qasync.QEventLoop(app)
+    asyncio.set_event_loop(loop)
+    window = Window()
+    window.show()
+    if "--demo" in sys.argv:
+        window.mode.setCurrentIndex(2)
+        QTimer.singleShot(0, window.connect_button.click)
+    with loop:
+        loop.run_until_complete(window.done.wait())

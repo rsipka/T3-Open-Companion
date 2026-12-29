@@ -1,0 +1,64 @@
+# ATORCH T3 Companion
+
+A local desktop meter for the **ATORCH T3 with open firmware v0.6.1**. The app talks SCPI over Bluetooth LE or an existing Pi gateway. Original ATorch binary firmware is unsupported. No account, cloud service or gateway is needed for direct BLE.
+
+## Run
+
+Use Python 3.11 or 3.12 with a desktop session. On Linux and macOS, from this directory run
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+python -m companion --demo
+```
+
+On Windows in PowerShell run
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m companion --demo
+```
+
+Omit `--demo` for the connection screen. With the environment activated, `t3-companion` also launches it. The simulator produces negative current, a sample event file and temporary display settings. It implements the dashboard commands and a subset of console queries.
+
+## Connect and measure
+
+- **Bluetooth LE** — enable Bluetooth, click **Scan**, select the meter by its address or platform identifier, then click **Connect**. The scan lists T3_MTR and Nordic UART candidates. The app checks `*IDN?` for `ATORCH,T3,` before polling. Linux needs BlueZ and access to system D-Bus. On macOS grant Bluetooth permission to the terminal or app. Check that the meter's access list permits this computer and that a gateway or phone isn't occupying the connection.
+- **TCP gateway** — enter a trusted Pi hostname or IP and port (default 5026). The upstream service accepts one client. Use a trusted network since this is a plaintext socket. The gateway may independently sync the clock and forward events. For a strict query-only check use direct Bluetooth.
+- **Live** — choose two traces and a delay between completed reads. Each trace uses the latest 600 samples. Voltage, signed current, power, energy and temperature come directly from the meter. Resistance is the absolute voltage/current ratio, unavailable below 1 mA in magnitude. The app never zeros or reverses current. Firmware sign conventions, self-draw, offsets and physical current direction still need bench verification.
+- **Record CSV** — choose a new local filename. Each row has a host UTC timestamp, V, A, W, Ah, Wh, D+ and D− in volts, °C and derived Ω. Rows flush immediately. Stop recording before opening the file in another tool. Disconnect also closes the file.
+- **Device logs** — list the device's `/log` directory and save an original file under a new filename. Binary files remain binary. The firmware limits its catalog to one line and may omit entries. The app rechecks the size before downloading and validates each chunk. Use a closed file to avoid rotation or mixed versions. A download can take minutes. Disconnect to cancel without publishing a partial file. The firmware may flush pending measurements internally during reads.
+- **Display** — read the current settings, select home layout or rotation and confirm each **Apply** prompt. The app queries the setting again to verify it. A timeout after sending leaves the result unknown. Reconnect and read it again before retrying.
+- **SCPI console** — one printable ASCII query at a time, e.g. `*IDN?`, `FETCh?`, `SYST:INFO:BUILD?` or `MMEM:CAT? "/log"`. The console excludes setters and batches. Some firmware queries have side effects such as popping events or clearing registers. Review the reference first.
+
+A lost link, 5-second transaction timeout or three invalid snapshots end the session. A faulty NTC or invalid INA226 can suppress the entire snapshot. Check the meter, then click **Connect** again or rescan. Reconnection is manual. No commands are replayed.
+
+## Development
+
+From an activated environment run
+
+```sh
+python -m pip install -e ".[dev]"
+python -m pytest -q
+ruff check companion tests
+ruff format --check companion tests
+```
+
+Tests use a local TCP listener, mocked Bleak and the offscreen Qt application. No physical meter is required. The UI test drives the module entry point, including save dialogs, display readback and reconnect.
+
+`companion/transport.py` provides a serialized SCPI session over any async link with open, send, close and a line reader. NUS uses 20-byte writes without response to RX and reassembles TX notifications through LF. TCP uses the same framing. A timeout retires the stream to prevent late replies from being assigned to later commands. `t3.py` owns instrument-specific parsing and commands. Add a profile with its own identification, sample schema and operations, then select that profile and adapt the dashboard metrics in `ui.py`. The current UI intentionally expects a T3.
+
+Protocol checked against [command reference](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/scpi/command-reference.md), [Pi guide](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/scpi/pi-gateway.md), [SCPI handlers](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/proto/t3_scpi.c), [filesystem](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/core/t3_fs.c) and [gateway source](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/gateway/pi/t3-ble-gateway.py) at commit `9f1f123797fb877258899a6f37b75e35372ca757`. The client uses `FETCh?`, `MMEM:CAT?` and `MMEM:DATA:HEX?` (up to 96 bytes per read).
+
+## Native bundles
+
+Build separately on each target OS and architecture in an activated project environment. Use a fresh output directory or move an earlier build aside.
+
+```sh
+python -m pip install -e ".[package]"
+pyinstaller --clean --windowed --onedir --name T3-Companion --collect-submodules bleak companion/__main__.py
+```
+
+Keep the entire output folder together. On Linux launch `dist/T3-Companion/T3-Companion --demo`. On Windows run `dist\T3-Companion\T3-Companion.exe --demo`. On macOS add `info_plist={"NSBluetoothAlwaysUsageDescription": "Connect to your ATORCH T3 meter."}` to the generated spec's BUNDLE arguments, rebuild with `pyinstaller T3-Companion.spec`, and test the .app. Before distribution review bundled dependency licenses, sign the builds and notarize on macOS. Verify permissions, discovery, disconnect and file saving on each target. Only Linux has been exercised locally.
