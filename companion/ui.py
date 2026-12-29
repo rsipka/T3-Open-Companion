@@ -3,7 +3,7 @@ import csv
 import io
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 import qasync
@@ -13,7 +13,6 @@ from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
 from .demo import Demo
 from .editors import editor
 from .graphs import METRICS, Graphs
-from .measurements import acquire
 from .sensors import Sensors
 from .settings import GROUPS, NOTES, SETTINGS, SWITCH
 from .storage import publish
@@ -379,37 +378,26 @@ class Window(W.QMainWindow):
         self.disconnecting = False
 
     async def poll(self):
-        errors = 0
+        electrical_fault = False
         while self.meter:
-            try:
-                sample = await self.meter.read()
-            except ValueError as exc:
-                self.graphs.append(time.monotonic() - self.start, None)
-                self.sensors.show_readings({}, ["Electrical snapshot"])
-                errors += 1
-                for label in self.values.values():
-                    label.setText("—")
-                self.message.setText(str(exc))
-                if errors >= 3:
-                    await self.disconnect()
-                    return
-            else:
-                if errors:
-                    self.message.setText("Measurements resumed")
-                errors = 0
-                recording = self.recording
-                elapsed = time.monotonic() - self.start
-                utc = datetime.now(UTC).isoformat()
-                channels = {trace.channel.currentData() for trace in self.graphs.traces}
-                data, failures = await acquire(
-                    self.meter.query,
-                    self.sensors.enabled_groups(),
-                    channels,
-                    self.sensor_errors,
+            recording = self.recording
+            channels = {trace.channel.currentData() for trace in self.graphs.traces}
+            cycle = await self.meter.read_cycle(
+                self.sensors.enabled_groups(), channels, self.sensor_errors
+            )
+            unavailable = cycle.sample.volts is None
+            if unavailable != electrical_fault:
+                self.message.setText(
+                    "Electrical snapshot unavailable • check INA226 and NTC. Other sensors continue."
+                    if unavailable
+                    else "Electrical measurements resumed"
                 )
-                self.sensors.retry.setEnabled(bool(self.sensor_errors))
-                self.sensors.show_readings(data, failures)
-                self.show_sample(sample._replace(extra=data), elapsed, utc, recording)
+                electrical_fault = unavailable
+            self.sensors.retry.setEnabled(bool(self.sensor_errors))
+            self.sensors.show_readings(cycle.sample.extra, cycle.failures)
+            self.show_sample(
+                cycle.sample, cycle.received - self.start, cycle.utc, recording
+            )
             await asyncio.sleep(int(self.rate.currentText().split()[0]) / 1000)
 
     def show_sample(self, sample, elapsed, utc, recording):
@@ -429,7 +417,8 @@ class Window(W.QMainWindow):
 
     async def export_graph(self, kind):
         # Capture before opening the dialog while acquisition continues.
-        points = self.graphs.points[self.graphs.visible()]
+        low, high = self.graphs.master.viewRange()[0]
+        points = self.graphs.visible_cycles(low, high)
         if not points:
             raise ValueError("No samples in this time range.")
         image = self.graphs.panel.grab() if kind == "png" else None
@@ -448,10 +437,8 @@ class Window(W.QMainWindow):
                 stream = io.StringIO(newline="")
                 writer = csv.writer(stream)
                 writer.writerow(["elapsed_s", *CSV_FIELDS])
-                empty = (None,) * len(CSV_FIELDS)
                 writer.writerows(
-                    (t, *(sample.csv_values() if sample is not None else empty))
-                    for t, sample in points
+                    (t, *sample.csv_values(t, low, high)) for t, sample in points
                 )
                 publish(path, stream.getvalue().encode("utf8"))
             self.message.setText(f"Exported graph view to {path}")

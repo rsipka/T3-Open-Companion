@@ -97,3 +97,30 @@ async def test_full_snapshot():
     assert len(BANDS) == 32 and all(0 <= row[k] <= 100 for k in BANDS)
     assert set(CHANNELS) <= set(row)
     assert len(set(CSV_FIELDS)) == len(CSV_FIELDS)
+
+
+async def test_timing_by_reply(monkeypatch):
+    from companion import t3
+
+    clock = iter([10, 10.25, 10.75, 11])
+    monkeypatch.setattr(t3, "monotonic", lambda: next(clock))
+    session = AsyncMock()
+    session.query.side_effect = ["", "1000.25", "-10,15,998,998", "-1,0,1"]
+    cycle = await t3.T3(session).read_cycle(
+        set(), {"pressure_hpa", "accel_x_mg", "tilt_deg"}, {}
+    )
+    row = dict(zip(CSV_FIELDS, cycle.sample.csv_values(), strict=True))
+    assert cycle.received == 10 and row["volts"] is None
+    assert row["pressure_hpa_offset_s"] == 0.25
+    assert row["accel_x_mg_offset_s"] == row["accel_total_mg_offset_s"] == 0.75
+    assert row["pitch_deg_offset_s"] == row["tilt_deg_offset_s"] == 1
+    assert row["altitude_m_offset_s"] is None
+
+
+async def test_transport_error_during_fault_propagates():
+    from companion.t3 import T3
+
+    session = AsyncMock()
+    session.query.side_effect = ["", ConnectionError("link lost")]
+    with pytest.raises(ConnectionError, match="link lost"):
+        await T3(session).read_cycle(set(), {"pressure_hpa"}, {})

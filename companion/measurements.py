@@ -70,7 +70,9 @@ GROUPS = {
     },
 }
 QUERIES = {cmd: fields for group in GROUPS.values() for cmd, fields in group.items()}
-FIELDS = tuple(key for fields in QUERIES.values() for key in fields)
+# Use one timestamp per reply in memory, even for the 32-band vector.
+FIELD_QUERY = {field: cmd for cmd, fields in QUERIES.items() for field in fields}
+FIELDS = tuple(FIELD_QUERY)
 
 
 def parse(cmd, line):

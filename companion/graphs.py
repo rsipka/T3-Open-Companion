@@ -86,7 +86,7 @@ class Trace(W.QWidget):
         self.marker.hide()
         layout.addWidget(self.chart, 1)
 
-    def update_data(self, times, points):
+    def update_data(self, points):
         key = self.channel.currentData()
         _, self.unit, color, self.digits = CHANNELS[key]
         if self.key != key:
@@ -94,15 +94,16 @@ class Trace(W.QWidget):
             self.channel.setStyleSheet(f"color:{color};padding:3px 8px")
             self.cursor.setStyleSheet(f"color:{color}")
             self.chart.getAxis("left").setTextPen(color)
-        self.values = np.array(
-            [np.nan if s is None else s.reading(key) for _, s in points], dtype=float
-        )
+        self.times = [t + s.offset(key) for t, s in points]
+        self.values = np.array([s.reading(key) for _, s in points], dtype=float)
         self.curve.setData(
-            times,
+            self.times,
             self.values,
             pen=pg.mkPen(color, width=2),
             connect="finite",
-            symbol="o" if len(times) == 1 and np.isfinite(self.values[0]) else None,
+            symbol="o"
+            if len(self.times) == 1 and np.isfinite(self.values[0])
+            else None,
             symbolSize=5,
             symbolBrush=color,
         )
@@ -135,7 +136,7 @@ class Trace(W.QWidget):
         self.marker.setPos(t)
         value = self.values[index]
         text = f"{value:.{self.digits}f} {self.unit}" if np.isfinite(value) else "—"
-        self.cursor.setText(f"{t:.2f} s   /   {text}")
+        self.cursor.setText(f"{t:.3f} s   /   {text}")
 
 
 class Graphs(W.QWidget):
@@ -293,7 +294,7 @@ class Graphs(W.QWidget):
         self.save.setEnabled(bool(self.points))
         self.pause.setEnabled(bool(self.points))
         for trace in self.traces:
-            trace.update_data(self.times, self.points)
+            trace.update_data(self.points)
         if live:
             self.reset_range()
         else:
@@ -305,29 +306,46 @@ class Graphs(W.QWidget):
 
     def reset_range(self):
         if self.times:
-            end = self.times[-1]
+            end = self.times[-1] + max(
+                (self.points[-1][1].offsets or {}).values(), default=0.0
+            )
             span = WINDOWS[self.window.currentText()]
             start = max(self.times[0], end - span) if span else self.times[0]
             self.master.setXRange(start, max(start + 1, end), padding=0)
         self.update_stats(scale=True)
 
-    def visible(self):
+    def visible(self, times=None):
         low, high = self.master.viewRange()[0]
-        return slice(bisect_left(self.times, low), bisect_right(self.times, high))
+        if times is None:
+            times = self.times
+        return slice(bisect_left(times, low), bisect_right(times, high))
+
+    def visible_cycles(self, low, high):
+        # Serialized queries mean only the preceding cycle can overlap the left edge.
+        first = bisect_left(self.times, low)
+        if first:
+            t, previous = self.points[first - 1]
+            if any(low <= t + dt <= high for dt in (previous.offsets or {}).values()):
+                first -= 1
+        return self.points[first : bisect_right(self.times, high)]
 
     def update_stats(self, *_, scale=False):
-        visible = self.visible()
         for trace in self.traces:
-            trace.summarize(visible, scale, self.zero.isChecked())
+            trace.summarize(self.visible(trace.times), scale, self.zero.isChecked())
 
     def hover(self, trace, pos):
         if not self.times or trace not in self.traces:
             return
         x = trace.view.mapSceneToView(pos).x()
-        idx = bisect_left(self.times, x)
-        if idx == len(self.times) or (
-            idx and x - self.times[idx - 1] < self.times[idx] - x
-        ):
-            idx -= 1
         for item in self.traces:
-            item.inspect(idx, self.times[idx])
+            times = item.times
+            visible = self.visible(times)
+            if visible.start == visible.stop:
+                item.inspect(None, None)
+                continue
+            idx = bisect_left(times, x, visible.start, visible.stop)
+            if idx == visible.stop or (
+                idx > visible.start and x - times[idx - 1] < times[idx] - x
+            ):
+                idx -= 1
+            item.inspect(idx, times[idx])

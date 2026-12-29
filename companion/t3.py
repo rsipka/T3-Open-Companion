@@ -3,35 +3,64 @@
 import csv
 import math
 import re
+from datetime import UTC, datetime
+from time import monotonic
 from typing import NamedTuple
 
-from .measurements import FIELDS
+from .measurements import FIELD_QUERY, FIELDS, acquire
 from .settings import SETTINGS
 
 
 class Sample(NamedTuple):
-    volts: float
-    amps: float
-    watts: float
-    amp_hours: float
-    watt_hours: float
-    dp_volts: float
-    dm_volts: float
-    celsius: float
+    volts: float | None
+    amps: float | None
+    watts: float | None
+    amp_hours: float | None
+    watt_hours: float | None
+    dp_volts: float | None
+    dm_volts: float | None
+    celsius: float | None
     ohms: float | None
     extra: dict | None = None
+    offsets: dict[str, float] | None = None
 
     def reading(self, key):
         if key in self._fields:
             return getattr(self, key)
         return self.extra.get(key) if self.extra else None
 
-    def csv_values(self):
+    def offset(self, key):
+        if not self.offsets or key not in FIELD_QUERY:
+            return 0.0
+        return self.offsets.get(FIELD_QUERY[key], 0.0)
+
+    def csv_values(self, anchor=0.0, low=-math.inf, high=math.inf):
+        # Keep the cycle anchor even when only a later sensor is in view.
+        base = (
+            self[: len(ELECTRICAL)]
+            if low <= anchor <= high
+            else (None,) * len(ELECTRICAL)
+        )
         data = self.extra or {}
-        return (*self[:-1], *(data.get(k) for k in FIELDS))
+        times = self.offsets or {}
+        offsets = [times.get(FIELD_QUERY[k]) for k in FIELDS]
+        included = [low <= anchor + (dt or 0) <= high for dt in offsets]
+        return (
+            *base,
+            *(data.get(k) if keep else None for k, keep in zip(FIELDS, included)),
+            *(dt if keep else None for dt, keep in zip(offsets, included)),
+        )
 
 
-CSV_FIELDS = (*Sample._fields[:-1], *FIELDS)
+ELECTRICAL = Sample._fields[:-2]
+CSV_FIELDS = (*ELECTRICAL, *FIELDS, *(f"{key}_offset_s" for key in FIELDS))
+
+
+class Cycle(NamedTuple):
+    received: float
+    utc: str
+    sample: Sample
+    failures: list[str]
 
 
 def snapshot(line):
@@ -74,8 +103,28 @@ class T3:
             raise ValueError(f"Expected ATORCH T3, received {idn!r}")
         return idn
 
-    async def read(self):
-        return snapshot(await self.query("FETCh?"))
+    async def read_cycle(self, groups, channels, errors):
+        # Only parsing errors are recoverable. A broken stream must propagate.
+        line = await self.query("FETCh?")
+        received = monotonic()
+        utc = datetime.now(UTC).isoformat()
+        try:
+            sample = snapshot(line)
+        except ValueError:
+            sample = Sample(*(None,) * len(ELECTRICAL))
+        offsets = {}
+
+        async def timed_query(cmd):
+            reply = await self.query(cmd)
+            offsets[cmd] = monotonic() - received
+            return reply
+
+        data, failures = await acquire(timed_query, groups, channels, errors)
+        if sample.volts is None:
+            failures.insert(0, "Electrical snapshot")
+        return Cycle(
+            received, utc, sample._replace(extra=data, offsets=offsets), failures
+        )
 
     async def setting(self, key, value=None):
         spec = SETTINGS[key]

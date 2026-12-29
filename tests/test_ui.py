@@ -199,7 +199,7 @@ def test_entry_point(monkeypatch, tmp_path):
             await until(lambda: len(graphs.history) >= 5)
             graphs.pause.click()
             link.reply = original_reply
-            assert graphs.points[2][1] is None
+            assert graphs.points[2][1].volts is None
             graphs.traces[1].channel.setCurrentIndex(1)
             for trace in graphs.traces:
                 assert math.isnan(trace.curve.getData()[1][2])
@@ -266,6 +266,59 @@ def test_entry_point(monkeypatch, tmp_path):
                         and row["pressure_hpa"]
                         and row["vibration_rms_mg"]
                     )
+                    assert (
+                        0
+                        < float(row["pressure_hpa_offset_s"])
+                        < float(row["sound_hz_offset_s"])
+                    )
+                    assert row["band_01_offset_s"] == row["band_32_offset_s"]
+
+            # A zoom window can contain a delayed sensor response but no FETCH.
+            pressure, current = graphs.traces
+            assert (
+                pressure.curve.getData()[0][-1]
+                == pressure.times[-1]
+                > current.times[-1]
+            )
+            t = pressure.times[-1]
+            graphs.master.setXRange(t - 0.001, t + 0.001, padding=0)
+            assert "Mean" in pressure.stats.text()
+            assert current.stats.text() == "No valid samples"
+            graphs.export.emit("csv")
+            await save_as("zoom.csv")
+            await until(lambda: (tmp_path / "zoom.csv").exists())
+            with (tmp_path / "zoom.csv").open() as f:
+                (row,) = list(csv.DictReader(f))
+                assert row["pressure_hpa"] and not row["amps"] and not row["sound_hz"]
+                assert (
+                    float(row["elapsed_s"]) + float(row["pressure_hpa_offset_s"]) == t
+                )
+
+            # Leave only the graph-driven pressure query. Invalid electrical
+            # snapshots must not disconnect, stop recording or hide pressure.
+            for check in window.sensors.checks.values():
+                check.setChecked(False)
+            link.reply = lambda cmd: "" if cmd == "FETCH?" else original_reply(cmd)
+            graphs.pause.click()
+            window.record.click()
+            await save_as("fault.csv")
+            await until(
+                lambda: (
+                    window.recording
+                    and window.rows >= 5
+                    and all(s.volts is None for _, s in list(graphs.history)[-4:])
+                )
+            )
+            window.record.click()
+            assert window.meter and window.values["volts"].text() == "—"
+            assert all(math.isnan(v) for v in current.values[-4:])
+            assert all(v > 900 for v in pressure.values[-4:])
+            with (tmp_path / "fault.csv").open() as f:
+                rows = list(csv.DictReader(f))
+                assert all(not row["amps"] and row["pressure_hpa"] for row in rows[-4:])
+            link.reply = original_reply
+            await until(lambda: window.values["volts"].text() != "—")
+            assert window.message.text() == "Electrical measurements resumed"
             checks.append(True)
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)
