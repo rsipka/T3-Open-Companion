@@ -1,0 +1,98 @@
+"""SCPI options for the v0.6.1 T3, including canonical wire formats."""
+
+import re
+from dataclasses import dataclass
+
+TIMES = ("140", "204", "332", "588", "1100", "2116", "4156", "8244")
+PAIR = "SENS:AVER:CTIM"
+SWITCH = ("0", "1")
+
+
+@dataclass(frozen=True)
+class Setting:
+    label: str
+    default: str
+    choices: tuple[str, ...] = ()
+    limits: tuple[int, int] | None = None
+    decimals: int = 0
+
+    def accepts(self, value):
+        if self.limits:
+            if not re.fullmatch(
+                r"[0-9]+\.[0-9]{2}" if self.decimals else r"[0-9]+", value
+            ):
+                return False
+            return self.limits[0] <= float(value) <= self.limits[1]
+        return value in self.choices
+
+
+GROUPS = {
+    "Meter": {
+        "DISP:HOME": Setting("Home layout", "HERO", ("HERO", "MINMAX")),
+        "DISP:ROT": Setting("Rotation", "AUTO", ("AUTO", "0", "90", "180", "270")),
+        "SENS:AVER:COUN": Setting(
+            "INA226 averaging · samples", "4", ("1", "4", "16", "64", "128")
+        ),
+        "SENS:SAMP:RATE": Setting(
+            "Meter sample rate · Hz",
+            "100",
+            ("10", "20", "25", "50", "100", "125", "200", "250", "333", "500"),
+        ),
+        PAIR: Setting(
+            "Conversion · bus / shunt · µs",
+            "1100,1100",
+            tuple(f"{a},{b}" for a in TIMES for b in TIMES),
+        ),
+        "SENS:CURR:DEAD": Setting(
+            "Current deadband · mA", "1.00", limits=(0, 10), decimals=2
+        ),
+    },
+    "Vibration": {
+        "SENS:VIB:STATE": Setting("Vibration monitor", "0", SWITCH),
+        "SENS:VIB:RANG": Setting("Full scale · g", "2", ("2", "4", "8", "16")),
+        "SENS:VIB:THR": Setting("RMS threshold · mg", "80", limits=(10, 16000)),
+    },
+    "Microphone": {
+        "SENS:MIC:STATE": Setting("Microphone monitor", "0", SWITCH),
+        "SENS:MIC:GAIN": Setting("Analog gain · level", "5", limits=(0, 5)),
+        "SENS:MIC:SRAT": Setting(
+            "Sample rate · Hz",
+            "16000",
+            (
+                "8000",
+                "11025",
+                "12000",
+                "16000",
+                "22050",
+                "24000",
+                "32000",
+                "44100",
+                "48000",
+            ),
+        ),
+        "SENS:MIC:DCC": Setting("DC blocker · level", "8", limits=(0, 15)),
+        "SENS:MIC:FFT:SIZE": Setting(
+            "FFT length · samples", "256", ("64", "128", "256", "512")
+        ),
+        "SENS:MIC:FFT:WIND": Setting("FFT window", "HANN", ("HANN", "RECT")),
+    },
+    "Sound zones": {
+        "SENS:MIC:LIM:LOW": Setting("Low boundary · dBrel", "40", limits=(0, 104)),
+        "SENS:MIC:LIM:HIGH": Setting("High boundary · dBrel", "70", limits=(1, 105)),
+        "SENS:MIC:HYST": Setting("Hysteresis · dBrel", "2", limits=(0, 20)),
+        "SENS:MIC:DWEL": Setting("Minimum dwell · ms", "300", limits=(0, 10000)),
+    },
+    "Device logger": {
+        "DATA:LOG:INT": Setting(
+            "Flash logging interval · ms", "1000", limits=(100, 60000)
+        ),
+    },
+}
+SETTINGS = {key: spec for group in GROUPS.values() for key, spec in group.items()}
+NOTES = {
+    "Meter": "The meter sample rate is separate from PC polling. High rates may need shorter conversions or less averaging. Deadband suppresses small currents.",
+    "Vibration": "Changing range clears the vibration FIFO and may lower the threshold. Maximum threshold is 1,000 mg per g of range.",
+    "Microphone": "Enabling the monitor activates the T3 microphone. This app does not start audio capture. Active capture can prevent changes.",
+    "Sound zones": "The low boundary must stay below the high boundary. Levels are relative to the meter.",
+    "Device logger": "Applies to the meter’s internal logger. PC CSV recording is independent. Changing the interval does not start or stop recording.",
+}

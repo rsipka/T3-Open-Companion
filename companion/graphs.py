@@ -61,6 +61,8 @@ class Trace(W.QWidget):
         header.addWidget(self.cursor)
         header.addStretch()
         self.stats = W.QLabel()
+        self.header = header
+        self.outer = layout
         header.addWidget(self.stats)
         self.chart = pg.PlotWidget(background="#101820")
         self.chart.setMinimumHeight(98)
@@ -69,10 +71,7 @@ class Trace(W.QWidget):
         self.chart.getAxis("left").setWidth(88)
         self.chart.getAxis("left").enableAutoSIPrefix(False)
         self.chart.getAxis("bottom").enableAutoSIPrefix(False)
-        if index:
-            self.chart.setLabel("bottom", "Elapsed", units="s")
-        else:
-            self.chart.hideAxis("bottom")
+        self.chart.setLabel("bottom", "Elapsed", units="s")
         self.view = self.chart.getViewBox()
         self.view.disableAutoRange()
         self.curve = self.chart.plot()
@@ -143,6 +142,11 @@ class Graphs(W.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         toolbar = W.QHBoxLayout()
         layout.addLayout(toolbar)
+        self.count = W.QComboBox()
+        self.count.addItems([str(i + 1) for i in range(len(CHANNELS))])
+        self.count.setCurrentIndex(1)
+        toolbar.addWidget(W.QLabel("Graphs"))
+        toolbar.addWidget(self.count)
         self.window = W.QComboBox()
         self.window.addItems(WINDOWS)
         self.window.setCurrentText("1 min")
@@ -181,21 +185,29 @@ class Graphs(W.QWidget):
         self.save.setMenu(menu)
         toolbar.addWidget(self.save)
         self.panel = W.QWidget()
-        layout.addWidget(self.panel, 1)
-        stack = W.QVBoxLayout(self.panel)
-        stack.setContentsMargins(0, 0, 0, 0)
-        self.traces = [Trace(i) for i in range(2)]
-        for trace in self.traces:
-            stack.addWidget(trace, 1)
+        scroll = W.QScrollArea()
+        scroll.setFrameShape(W.QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumHeight(265)
+        scroll.setWidget(self.panel)
+        layout.addWidget(scroll, 1)
+        self.stack = W.QGridLayout(self.panel)
+        self.stack.setContentsMargins(0, 0, 0, 0)
+        self.stack.setHorizontalSpacing(18)
+        self.stack.setColumnStretch(0, 1)
+        self.stack.setColumnStretch(1, 1)
+        self.slots = [Trace(i) for i in range(len(CHANNELS))]
+        self.master = self.slots[0].view
+        self.syncing = False
+        for trace in self.slots:
             trace.chart.scene().sigMouseMoved.connect(
                 lambda pos, tr=trace: self.hover(tr, pos)
             )
             trace.view.sigRangeChangedManually.connect(self.hold)
             trace.channel.currentIndexChanged.connect(self.render)
-        self.master = self.traces[0].view
-        self.traces[1].view.setXLink(self.master)
-        self.master.setXLink(self.traces[1].view)
-        self.master.sigXRangeChanged.connect(self.update_stats)
+            trace.view.sigXRangeChanged.connect(self.sync_range)
+        self.count.currentIndexChanged.connect(self.set_count)
+        self.set_count()
         self.pause.toggled.connect(self.freeze)
         self.window.currentIndexChanged.connect(self.reset_range)
         self.fit.clicked.connect(self.reset_range)
@@ -203,6 +215,45 @@ class Graphs(W.QWidget):
         self.grid.toggled.connect(self.toggle_grid)
         self.toggle_grid(True)
         self.render()
+
+    def sync_range(self, source, limits):
+        if self.syncing or source not in [tr.view for tr in self.traces]:
+            return
+        self.syncing = True
+        try:
+            for trace in self.traces:
+                if trace.view is not source:
+                    trace.view.setXRange(*limits, padding=0)
+        finally:
+            self.syncing = False
+        self.update_stats()
+
+    def set_count(self):
+        size = self.count.currentIndex() + 1
+        self.traces = self.slots[:size]
+        compact = size >= 3
+        for trace in self.slots:
+            self.stack.removeWidget(trace)
+            trace.hide()
+        for i, trace in enumerate(self.traces):
+            span = 2 if not compact or (i == size - 1 and size % 2) else 1
+            self.stack.addWidget(
+                trace, i // 2 if compact else i, i % 2 if compact else 0, 1, span
+            )
+            trace.setMinimumHeight(165)
+            trace.outer.removeWidget(trace.stats)
+            trace.header.removeWidget(trace.stats)
+            if compact:
+                trace.outer.insertWidget(1, trace.stats)
+            else:
+                trace.header.addWidget(trace.stats)
+            trace.chart.showAxis("bottom", compact or i == size - 1)
+            trace.chart.getAxis("bottom").showLabel(not compact and i == size - 1)
+            trace.show()
+        self.panel.setMinimumHeight(((size + 1) // 2 if compact else size) * 165)
+        self.toggle_grid(self.grid.isChecked())
+        self.render()
+        self.sync_range(self.master, self.master.viewRange()[0])
 
     def toggle_grid(self, enabled):
         for trace in self.traces:
@@ -262,7 +313,7 @@ class Graphs(W.QWidget):
             trace.summarize(visible, scale, self.zero.isChecked())
 
     def hover(self, trace, pos):
-        if not self.times:
+        if not self.times or trace not in self.traces:
             return
         x = trace.view.mapSceneToView(pos).x()
         idx = bisect_left(self.times, x)

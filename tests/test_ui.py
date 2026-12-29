@@ -38,6 +38,26 @@ def test_entry_point(monkeypatch, tmp_path):
             await until(lambda: window.message.text().startswith("Verified"))
             assert window.meter.session.link.settings["DISP:HOME"] == "MINMAX"
 
+            window.group.setCurrentText("Microphone")
+            window.read_settings.click()
+            await until(lambda: window.options["SENS:MIC:STATE"][1].isEnabled())
+            mic, enable = window.options["SENS:MIC:STATE"]
+            mic.setCurrentIndex(1)
+            enable.click()
+            await until(lambda: ui.W.QApplication.activeModalWidget())
+            ui.W.QApplication.activeModalWidget().button(
+                ui.W.QMessageBox.Cancel
+            ).click()
+            await asyncio.sleep(0.05)
+            assert window.meter.session.link.settings["SENS:MIC:STATE"] == "0"
+            window.group.setCurrentText("Meter")
+            times, apply_times = window.options["SENS:AVER:CTIM"]
+            times.fields[0].setCurrentText("332")
+            apply_times.click()
+            await until(lambda: ui.W.QApplication.activeModalWidget())
+            ui.W.QApplication.activeModalWidget().button(ui.W.QMessageBox.Yes).click()
+            await until(lambda: window.loaded["SENS:AVER:CTIM"] == "332,1100")
+
             async def save_as(name):
                 await until(
                     lambda: isinstance(
@@ -65,6 +85,11 @@ def test_entry_point(monkeypatch, tmp_path):
             graphs.grid.click()
             graphs.window.setCurrentText("10 s")
             graphs.fit.click()
+            graphs.count.setCurrentIndex(8)
+            await asyncio.sleep(0.05)
+            assert len(graphs.traces) == 9
+            assert graphs.traces[-1].values[-1] == graphs.points[-1][1].dm_volts
+            assert graphs.panel.height() > graphs.height()
             for kind in ("png", "csv"):
                 graphs.save.menu().actions()[0 if kind == "png" else 1].trigger()
                 await save_as("view." + kind)
@@ -72,7 +97,15 @@ def test_entry_point(monkeypatch, tmp_path):
             assert (tmp_path / "view.png").read_bytes().startswith(b"\x89PNG")
             with (tmp_path / "view.csv").open() as f:
                 assert len(list(csv.DictReader(f))) == len(held)
-            graphs.traces[1].view.setXRange(20, 30, padding=0)
+            from PySide6.QtGui import QImage
+
+            assert QImage(str(tmp_path / "view.png")).height() >= graphs.panel.height()
+            graphs.traces[-1].view.setXRange(20, 30, padding=0)
+            assert all(t.view.viewRange()[0] == [20, 30] for t in graphs.traces)
+            graphs.count.setCurrentIndex(0)
+            assert len(graphs.traces) == 1
+            graphs.count.setCurrentIndex(1)
+            assert graphs.traces[1].channel.currentIndex() == 6
             assert graphs.master.viewRange()[0] == [20, 30]
             assert not graphs.points[graphs.visible()]
             graphs.fit.click()

@@ -5,23 +5,7 @@ import math
 import re
 from typing import NamedTuple
 
-SETTINGS = {
-    "DISP:HOME": ("HERO", "MINMAX"),
-    "DISP:ROT": ("AUTO", "0", "90", "180", "270"),
-    "SENS:AVER:COUN": ("1", "4", "16", "64", "128"),
-    "SENS:SAMP:RATE": (
-        "10",
-        "20",
-        "25",
-        "50",
-        "100",
-        "125",
-        "200",
-        "250",
-        "333",
-        "500",
-    ),
-}
+from .settings import SETTINGS
 
 
 class Sample(NamedTuple):
@@ -80,12 +64,12 @@ class T3:
         return snapshot(await self.query("FETCh?"))
 
     async def setting(self, key, value=None):
-        choices = SETTINGS[key]
-        if value is not None and value not in choices:
-            raise ValueError("Invalid display setting")
+        spec = SETTINGS[key]
+        if value is not None and not spec.accepts(value):
+            raise ValueError("Invalid instrument setting")
         reply = await self.query(key + "?", write=f"{key} {value}" if value else None)
-        current = reply.split(",")[0]
-        if current not in choices or (value and current != value):
+        current = reply.split(",")[0] if key == "DISP:ROT" else reply
+        if not spec.accepts(current) or (value and current != value):
             raise ValueError(f"{key} readback failed ({reply!r})")
         return current
 

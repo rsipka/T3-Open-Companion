@@ -59,3 +59,38 @@ async def test_sampling_options(key, value):
     with pytest.raises(ValueError):
         await profile.setting(key, "9999")
     assert demo.settings[key] == value
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("SENS:AVER:CTIM", "204,8244"),
+        ("SENS:CURR:DEAD", "0.05"),
+        ("SENS:VIB:THR", "1000"),
+        ("SENS:MIC:FFT:WIND", "RECT"),
+        ("SENS:MIC:LIM:HIGH", "95"),
+        ("DATA:LOG:INT", "60000"),
+    ],
+)
+async def test_extended_settings(key, value):
+    meter = T3(Session(Demo()))
+    assert await meter.setting(key, value) == value
+    assert await meter.setting(key) == value
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("SENS:AVER:CTIM", "140,1337"),
+        ("SENS:CURR:DEAD", "10.01"),
+        ("SENS:MIC:STATE", "1;*RST"),
+        ("SENS:VIB:THR", "9"),
+        ("DATA:LOG:INT", "60001"),
+    ],
+)
+async def test_invalid_setting_never_sent(key, bad):
+    demo = Demo()
+    before = demo.settings.copy()
+    with pytest.raises(ValueError):
+        await T3(Session(demo)).setting(key, bad)
+    assert demo.settings == before

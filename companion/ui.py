@@ -10,8 +10,10 @@ from PySide6 import QtWidgets as W
 from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer
 
 from .demo import Demo
+from .editors import editor
 from .graphs import METRICS, Graphs
-from .t3 import SETTINGS, T3, Sample
+from .settings import GROUPS, NOTES, SETTINGS, SWITCH
+from .t3 import T3, Sample
 from .transport import Nordic, Session, Tcp, discover
 
 
@@ -178,35 +180,52 @@ class Window(W.QMainWindow):
 
     def build_settings(self):
         layout = self.page("Instrument")
-        layout.addWidget(
-            W.QLabel(
-                "Read the instrument first. Each change requires confirmation and is checked by readback."
-            )
-        )
+        self.group = combo(list(GROUPS))
         self.read_settings = button(
-            "Read from T3", lambda: self.run(self.load_settings)
+            "Read group from T3", lambda: self.run(self.load_settings)
         )
-        row(layout, self.read_settings, None)
+        row(
+            layout,
+            self.group,
+            self.read_settings,
+            None,
+            W.QLabel("Read before editing   ·   Confirm each change"),
+        )
+        self.pages = W.QStackedWidget()
+        self.group.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.options = {}
-        for key, name in zip(
-            SETTINGS,
-            [
-                "Home layout",
-                "Rotation",
-                "INA226 averaging  ·  samples",
-                "Meter sample rate  ·  Hz",
-            ],
-        ):
-            select = combo(SETTINGS[key])
-            apply = button("Apply…", lambda k=key: self.run(self.apply_setting, k))
-            self.options[key] = (select, apply)
-            row(layout, W.QLabel(name), None, select, apply)
-        layout.addWidget(
-            W.QLabel(
-                "The meter sample rate is separate from the PC poll delay. High rates may require less averaging or shorter conversion times."
-            )
-        )
-        layout.addStretch()
+        self.readbacks = {}
+        self.loaded = {}
+        for group, settings in GROUPS.items():
+            page = W.QWidget()
+            self.pages.addWidget(page)
+            box = W.QVBoxLayout(page)
+            grid = W.QGridLayout()
+            box.addLayout(grid)
+            grid.setColumnStretch(0, 2)
+            grid.setColumnStretch(1, 1)
+            grid.setColumnStretch(2, 1)
+            for column, title in enumerate(["Setting", "Last read", "New value"]):
+                grid.addWidget(W.QLabel(title), 0, column)
+            for index, (key, spec) in enumerate(settings.items(), 1):
+                select = editor(key, spec)
+                select.setMinimumWidth(210)
+                select.setToolTip(key)
+                apply = button("Apply…", lambda k=key: self.run(self.apply_setting, k))
+                self.options[key] = (select, apply)
+                self.readbacks[key] = W.QLabel("—")
+                self.readbacks[key].setStyleSheet("color:#6ae2cb")
+                label = W.QLabel(spec.label)
+                label.setToolTip(key)
+                for col, widget in enumerate(
+                    (label, self.readbacks[key], select, apply)
+                ):
+                    grid.addWidget(widget, index, col)
+            note = W.QLabel(NOTES[group])
+            note.setWordWrap(True)
+            box.addWidget(note)
+            box.addStretch()
+        layout.addWidget(self.pages)
 
     def build_console(self):
         layout = self.page("SCPI console")
@@ -243,6 +262,9 @@ class Window(W.QMainWindow):
             widget.setEnabled(online)
         self.save.setEnabled(False)
         self.files.clear()
+        self.loaded.clear()
+        for label in self.readbacks.values():
+            label.setText("—")
         for select, apply in self.options.values():
             select.setCurrentIndex(-1)
             select.setEnabled(False)
@@ -506,26 +528,104 @@ class Window(W.QMainWindow):
             self.refresh.setEnabled(True)
             self.save.setEnabled(True)
 
+    def display_setting(self, key, value):
+        self.loaded[key] = value
+        select, apply = self.options[key]
+        if SETTINGS[key].choices == SWITCH:
+            select.setCurrentIndex(int(value))
+            value = select.currentText()
+        else:
+            select.setCurrentText(value)
+        self.readbacks[key].setText(value)
+        select.setEnabled(True)
+        apply.setEnabled(True)
+
     async def load_settings(self):
-        for key, (select, apply) in self.options.items():
-            select.setCurrentText(await self.meter.setting(key))
-            select.setEnabled(True)
-            apply.setEnabled(True)
-        self.message.setText("Instrument settings loaded")
+        group = self.group.currentText()
+        self.pages.setEnabled(False)
+        self.read_settings.setEnabled(False)
+        self.group.setEnabled(False)
+        missing = []
+        try:
+            for key in GROUPS[group]:
+                try:
+                    self.display_setting(key, await self.meter.setting(key))
+                except ValueError:
+                    missing.append(key)
+                    self.loaded.pop(key, None)
+                    self.readbacks[key].setText("Unavailable")
+                    for widget in self.options[key]:
+                        widget.setEnabled(False)
+            self.message.setText(
+                "Unavailable: " + ", ".join(missing)
+                if missing
+                else f"{group} settings loaded"
+            )
+        finally:
+            self.pages.setEnabled(True)
+            self.group.setEnabled(True)
+            self.read_settings.setEnabled(True)
 
     async def apply_setting(self, key):
-        value = self.options[key][0].currentText()
+        select, _ = self.options[key]
+        spec = SETTINGS[key]
+        value = (
+            str(select.currentIndex())
+            if spec.choices == SWITCH
+            else select.currentText()
+        )
+        if value == self.loaded.get(key):
+            self.message.setText("No change from the last reading.")
+            return
+        if key == "SENS:VIB:THR" and int(value) > 1000 * int(
+            self.loaded.get("SENS:VIB:RANG", "16")
+        ):
+            raise ValueError("Threshold exceeds the current vibration range.")
+        if key == "SENS:MIC:LIM:LOW" and int(value) >= int(
+            self.loaded.get("SENS:MIC:LIM:HIGH", "105")
+        ):
+            raise ValueError("Low boundary must be below high.")
+        if key == "SENS:MIC:LIM:HIGH" and int(value) <= int(
+            self.loaded.get("SENS:MIC:LIM:LOW", "0")
+        ):
+            raise ValueError("High boundary must be above low.")
+        warning = ""
+        if key == "SENS:VIB:RANG":
+            warning = "\nThis clears the vibration FIFO and may reduce its threshold."
+        if key == "SENS:MIC:STATE" and value == "1":
+            warning = "\nThis turns on the meter’s microphone."
         box = W.QMessageBox(
             W.QMessageBox.Question,
             "Change instrument setting",
-            f"Send {key} {value} to {self.status.text()}?",
+            f"{spec.label}   {self.readbacks[key].text()} → {select.currentText()}\nSend {key} {value} to {self.status.text()}?{warning}",
             W.QMessageBox.Yes | W.QMessageBox.Cancel,
             self,
         )
         box.setDefaultButton(W.QMessageBox.Cancel)
-        if await self.dialog(box) == W.QMessageBox.Yes:
-            await self.meter.setting(key, value)
+        if await self.dialog(box) != W.QMessageBox.Yes:
+            return
+        self.pages.setEnabled(False)
+        self.read_settings.setEnabled(False)
+        self.group.setEnabled(False)
+        try:
+            self.display_setting(key, await self.meter.setting(key, value))
+            if key == "SENS:VIB:RANG":
+                self.display_setting(
+                    "SENS:VIB:THR", await self.meter.setting("SENS:VIB:THR")
+                )
             self.message.setText(f"Verified {key} {value}")
+        except ValueError:
+            self.message.setText(
+                "Readback failed. Read the group again before editing."
+            )
+            for item in GROUPS[self.group.currentText()]:
+                self.readbacks[item].setText("—")
+                for widget in self.options[item]:
+                    widget.setEnabled(False)
+        finally:
+            self.pages.setEnabled(True)
+            self.read_settings.setEnabled(True)
+            self.group.setEnabled(True)
 
     async def ask(self):
         cmd = self.command.text().strip()

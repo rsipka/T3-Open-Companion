@@ -21,26 +21,40 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m companion --demo
 ```
 
-Omit `--demo` for the connection screen. With the environment activated, `t3-companion` also launches it. The simulator produces negative current, a sample event file and temporary display and sampling settings. It implements the dashboard commands and a subset of console queries.
+Omit `--demo` for the connection screen. With the environment activated, `t3-companion` also launches it. The simulator produces negative current, a sample event file and temporary instrument settings. It implements the dashboard commands and a subset of console queries.
 
 ## Connect and measure
 
 - **Bluetooth LE** — enable Bluetooth, click **Scan**, select the meter by its address or platform identifier, then click **Connect**. The scan lists T3_MTR and Nordic UART candidates. The app checks `*IDN?` for `ATORCH,T3,` before polling. Linux needs BlueZ and access to system D-Bus. On macOS grant Bluetooth permission to the terminal or app. Check that the meter's access list permits this computer and that a gateway or phone isn't occupying the connection.
 - **TCP gateway** — enter a trusted Pi hostname or IP and port (default 5026). The upstream service accepts one client. Use a trusted network since this is a plaintext socket. The gateway may independently sync the clock and forward events. For a strict query-only check use direct Bluetooth.
-- **Live** — choose two traces and a delay between completed reads. Choose any two of the nine channels from the snapshot and derived resistance. Poll delay ranges from 100 ms to 5 seconds and excludes transmission time. Voltage, signed current, power, energy and temperature come directly from the meter. Resistance is the absolute voltage/current ratio, unavailable below 1 mA in magnitude. The app never zeros or reverses current. Firmware sign conventions, self-draw, offsets and physical current direction still need bench verification.
+- **Live** — set **Graphs** to 1–9 and choose each channel independently. Three or more graphs use two columns. Scroll for additional rows. Reducing the count hides the last plots and retains their channel choices for this session. Every plot uses the same snapshot, so extra plots do not send extra queries. Poll delay ranges from 100 ms to 5 seconds and excludes transmission time. Voltage, signed current, power, energy and temperature come directly from the meter. Resistance is the absolute voltage/current ratio, unavailable below 1 mA in magnitude. The app never zeros or reverses current. Firmware sign conventions, self-draw, offsets and physical current direction still need bench verification.
 - **Record CSV** — choose a new local filename. Each row has a host UTC timestamp, V, A, W, Ah, Wh, D+ and D− in volts, °C and derived Ω. Rows flush immediately. Stop recording before opening the file in another tool. Disconnect also closes the file.
 - **Device logs** — list the device's `/log` directory and save an original file under a new filename. Binary files remain binary. The firmware limits its catalog to one line and may omit entries. The app rechecks the size before downloading and validates each chunk. Use a closed file to avoid rotation or mixed versions. A download can take minutes. Disconnect to cancel without publishing a partial file. The firmware may flush pending measurements internally during reads.
-- **Instrument** — read the current settings, select home layout, rotation, INA226 averaging count or meter sample rate and confirm each **Apply** prompt. The app queries the setting again to verify it. Sampling changes affect the instrument and can affect the measurements it records. The meter may reject a high rate combined with long conversions or heavy averaging. Read settings again after a rejected change. A timeout after sending leaves the result unknown. Reconnect and read it again before retrying.
+- **Instrument** — choose a group, click **Read group from T3**, compare **Last read** with **New value**, then click **Apply** and confirm the exact command. Only that setting is sent. The app queries the setting again to verify it. Sampling changes affect the instrument and can affect the measurements it records. The meter may reject a high rate combined with long conversions or heavy averaging. Read settings again after a rejected change. A timeout after sending leaves the result unknown. Reconnect and read it again before retrying.
 - **SCPI console** — one printable ASCII query at a time, e.g. `*IDN?`, `FETCh?`, `SYST:INFO:BUILD?` or `MMEM:CAT? "/log"`. The console excludes setters and batches. Some firmware queries have side effects such as popping events or clearing registers. Review the reference first.
 
 A lost link, 5-second transaction timeout or three invalid snapshots end the session. A faulty NTC or invalid INA226 can suppress the entire snapshot. Check the meter, then click **Connect** again or rescan. Reconnection is manual. No commands are replayed.
 
+## Instrument settings
+
+Each group reads only its own settings. Missing or invalid responses leave the affected editor disabled. The simulator accepts the same settings for UI testing and does not model sensor physics or every firmware constraint.
+
+| Group | Controls |
+| --- | --- |
+| Meter | Home layout, rotation, averaging, sample rate, bus and shunt conversion times in µs (sent together), current deadband in mA |
+| Vibration | Monitor on/off, full scale in g, RMS threshold in mg |
+| Microphone | Monitor on/off, gain, ADC rate, DC blocker, FFT size and window |
+| Sound zones | Low and high boundaries in relative dB, hysteresis, dwell time |
+| Device logger | Internal logging interval from 100 to 60,000 ms, independent of PC recording |
+
+Deadband changes which low currents the meter reports as zero. Changing vibration range clears its FIFO and may lower its threshold, so the app rereads the threshold. Turning on the microphone activates the meter’s acoustic monitor. The app does not initiate audio recording. The logger control does not start, stop, or erase logs.
+
 ## Explore a trace
 
 - **Window** follows the latest 10 seconds through one hour, or all retained data. The in-memory buffer holds 14,400 snapshots, so high polling speeds may retain less than one hour. Reconnecting clears the buffer. Record CSV for longer sessions.
-- **Freeze** holds both traces while the cards and CSV continue updating. Wheel zoom and drag to pan also freeze the view. The horizontal axis is shared, with independent vertical axes. **Fit** restores the selected window and vertical scales. **Resume** returns to the latest data.
-- Hover over either graph to compare the nearest sample on both traces. Min, mean and max cover valid samples in the visible time interval. Missing resistance values create gaps. **Include zero** changes the vertical scales only. Toggle grid lines or hide the cards for more room.
-- **Export** saves both plots as one PNG or all nine fields in the visible time interval as CSV with elapsed seconds. The snapshot is taken when you select the export action, before choosing a new filename. This is separate from ongoing UTC recording.
+- **Freeze** holds all traces while the cards and CSV continue updating. Wheel zoom and drag to pan also freeze the view. The horizontal axis is shared, with independent vertical axes. **Fit** restores the selected window and vertical scales. **Resume** returns to the latest data.
+- Hover over any graph to compare the nearest sample on all traces. Horizontal ticks are elapsed seconds. Min, mean and max cover valid samples in the visible time interval. Missing resistance values create gaps. **Include zero** changes the vertical scales only. Toggle grid lines or hide the cards for more room.
+- **Export** saves all selected plots, including offscreen rows, as one PNG or all nine fields in the visible time interval as CSV with elapsed seconds. The snapshot is taken when you select the export action, before choosing a new filename. This is separate from ongoing UTC recording.
 
 ## Development
 

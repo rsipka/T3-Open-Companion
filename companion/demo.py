@@ -3,16 +3,13 @@ import math
 import re
 import time
 
+from .settings import SETTINGS
+
 
 class Demo:
     def __init__(self):
         self.reader = asyncio.StreamReader()
-        self.settings = {
-            "DISP:ROT": "AUTO",
-            "DISP:HOME": "HERO",
-            "SENS:AVER:COUN": "4",
-            "SENS:SAMP:RATE": "100",
-        }
+        self.settings = {k: spec.default for k, spec in SETTINGS.items()}
         self.logs = {
             "events.csv": b"ts_ms,event\n"
             + b"".join(f"{i * 1000},DEMO\n".encode() for i in range(100))
@@ -32,6 +29,10 @@ class Demo:
         cmd = data.decode().strip().upper()
         if "?" not in cmd:
             key, value = cmd.split()
+            if key == "SENS:VIB:RANG":
+                self.settings["SENS:VIB:THR"] = str(
+                    min(int(value) * 1000, int(self.settings["SENS:VIB:THR"]))
+                )
             self.settings[key] = value
             return
         answer = self.reply(cmd)
