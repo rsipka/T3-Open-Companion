@@ -92,10 +92,24 @@ def catalog(line):
     return files
 
 
+# First two failures retry at normal cadence. Bound the total number of
+# failed requests because each can add an entry to the firmware error queue.
+FETCH_DELAYS = (0, 0, 2, 4, 8, 16, 30, math.inf)
+
+
 class T3:
     def __init__(self, session):
         self.session = session
         self.query = session.query
+        self.retry_electrical()
+
+    def retry_electrical(self):
+        self.fetch_failures = 0
+        self.next_fetch = 0.0
+
+    @property
+    def electrical_paused(self):
+        return math.isinf(self.next_fetch)
 
     async def identify(self):
         idn = await self.query("*IDN?")
@@ -104,14 +118,23 @@ class T3:
         return idn
 
     async def read_cycle(self, groups, channels, errors):
-        # Only parsing errors are recoverable. A broken stream must propagate.
-        line = await self.query("FETCh?")
+        # Only snapshot parsing failures count. A broken transport propagates.
+        # When skipping FETCH, anchor independent replies to the cycle start.
+        skipped = self.next_fetch > 0 and monotonic() < self.next_fetch
+        if not skipped:
+            line = await self.query("FETCh?")
         received = monotonic()
         utc = datetime.now(UTC).isoformat()
-        try:
-            sample = snapshot(line)
-        except ValueError:
-            sample = Sample(*(None,) * len(ELECTRICAL))
+        sample = Sample(*(None,) * len(ELECTRICAL))
+        if not skipped:
+            try:
+                sample = snapshot(line)
+            except ValueError:
+                delay = FETCH_DELAYS[self.fetch_failures]
+                self.fetch_failures += 1
+                self.next_fetch = received + delay if delay else 0.0
+            else:
+                self.retry_electrical()
         offsets = {}
 
         async def timed_query(cmd):
@@ -121,7 +144,12 @@ class T3:
 
         data, failures = await acquire(timed_query, groups, channels, errors)
         if sample.volts is None:
-            failures.insert(0, "Electrical snapshot")
+            status = "Electrical snapshot"
+            if self.electrical_paused:
+                status += " paused • use Retry unavailable"
+            elif self.next_fetch:
+                status += " • retry scheduled"
+            failures.insert(0, status)
         return Cycle(
             received, utc, sample._replace(extra=data, offsets=offsets), failures
         )

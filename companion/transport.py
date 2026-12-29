@@ -37,6 +37,11 @@ class Session:
         self.timeout = timeout
         self.closed = False
 
+    def check_connection(self):
+        # A cycle with all queries paused still needs to notice EOF.
+        if self.closed or self.link.reader.at_eof() or self.link.reader.exception():
+            raise ConnectionError("Connection lost")
+
     async def close(self):
         if not self.closed:
             self.closed = True

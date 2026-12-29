@@ -103,3 +103,14 @@ async def test_busy_or_incomplete(reply):
     with pytest.raises(ConnectionError):
         await Session(link).query("*IDN?")
     link.close.assert_awaited_once()
+
+
+async def test_idle_connection_notices_eof_without_query():
+    link = AsyncMock()
+    link.reader = asyncio.StreamReader()
+    session = Session(link)
+    session.check_connection()
+    link.reader.feed_eof()
+    with pytest.raises(ConnectionError):
+        session.check_connection()
+    link.send.assert_not_awaited()

@@ -124,3 +124,61 @@ async def test_transport_error_during_fault_propagates():
     session.query.side_effect = ["", ConnectionError("link lost")]
     with pytest.raises(ConnectionError, match="link lost"):
         await T3(session).read_cycle(set(), {"pressure_hpa"}, {})
+
+
+async def test_backoff_bounds_errors_and_keeps_sensor_timing(monkeypatch):
+    from companion import t3
+
+    now = 0.0
+    monkeypatch.setattr(t3, "monotonic", lambda: now)
+    attempts = []
+
+    async def reply(cmd):
+        nonlocal now
+        if cmd == "FETCh?":
+            attempts.append(now)
+            return "invalid" if len(attempts) % 2 else ""
+        assert cmd == "MEAS:PRES?"
+        now += 0.125
+        return "1010.50"
+
+    session = AsyncMock()
+    session.query.side_effect = reply
+    meter = t3.T3(session)
+    for when in (0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 61, 62, 90, 600, 3600):
+        now = when
+        cycle = await meter.read_cycle(set(), {"pressure_hpa"}, {})
+        assert cycle.sample.volts is None
+        assert cycle.sample.reading("pressure_hpa") == 1010.50
+        assert cycle.sample.offset("pressure_hpa") == 0.125
+        assert cycle.received == when
+    assert attempts == [0, 1, 2, 4, 8, 16, 32, 62]
+    assert meter.electrical_paused
+    meter.retry_electrical()
+    assert not meter.electrical_paused
+    await meter.read_cycle(set(), set(), {})
+    assert len(attempts) == 9
+
+
+async def test_backoff_recovers_and_resets(monkeypatch):
+    from companion import t3
+
+    now = 0
+    monkeypatch.setattr(t3, "monotonic", lambda: now)
+    session = AsyncMock()
+    session.query.side_effect = [
+        "",
+        "",
+        "",
+        "5,-1,5,0,0,0,0,21",
+        "",
+        "5,-2,10,0,0,0,0,21",
+    ]
+    meter = t3.T3(session)
+    for now in (0, 1, 2, 3):
+        assert (await meter.read_cycle(set(), set(), {})).sample.amps is None
+    assert session.query.await_count == 3
+    now = 4
+    assert (await meter.read_cycle(set(), set(), {})).sample.amps == -1
+    assert (await meter.read_cycle(set(), set(), {})).sample.amps is None
+    assert (await meter.read_cycle(set(), set(), {})).sample.amps == -2

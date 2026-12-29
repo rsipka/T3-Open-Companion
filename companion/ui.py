@@ -93,7 +93,7 @@ class Window(W.QMainWindow):
         self.build_dashboard()
         self.sensors = Sensors()
         self.sensor_errors = {}
-        self.sensors.retry.clicked.connect(self.sensor_errors.clear)
+        self.sensors.retry.clicked.connect(self.retry_unavailable)
         self.tabs.addTab(self.sensors, "Sensors")
         self.build_logs()
         self.build_settings()
@@ -377,9 +377,17 @@ class Window(W.QMainWindow):
         self.connect_button.setEnabled(True)
         self.disconnecting = False
 
+    def retry_unavailable(self):
+        self.sensor_errors.clear()
+        if self.meter:
+            self.meter.retry_electrical()
+        self.sensors.retry.setEnabled(False)
+
     async def poll(self):
         electrical_fault = False
+        paused = False
         while self.meter:
+            self.meter.session.check_connection()
             recording = self.recording
             channels = {trace.channel.currentData() for trace in self.graphs.traces}
             cycle = await self.meter.read_cycle(
@@ -393,7 +401,12 @@ class Window(W.QMainWindow):
                     else "Electrical measurements resumed"
                 )
                 electrical_fault = unavailable
-            self.sensors.retry.setEnabled(bool(self.sensor_errors))
+            if self.meter.electrical_paused and not paused:
+                self.message.setText(
+                    "Electrical polling paused • Sensors → Retry unavailable"
+                )
+            paused = self.meter.electrical_paused
+            self.sensors.retry.setEnabled(bool(self.sensor_errors) or unavailable)
             self.sensors.show_readings(cycle.sample.extra, cycle.failures)
             self.show_sample(
                 cycle.sample, cycle.received - self.start, cycle.utc, recording
