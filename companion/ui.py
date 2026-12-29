@@ -10,6 +10,7 @@ import qasync
 from PySide6 import QtWidgets as W
 from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
 
+from .advanced import Advanced
 from .demo import Demo
 from .device_ui import DeviceTools
 from .editors import editor
@@ -105,6 +106,7 @@ class Window(W.QMainWindow):
         self.build_logs()
         self.build_settings()
         self.build_console()
+        self.advanced = Advanced(self)
         self.message = W.QLabel("Select a connection or try the simulator.")
         self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
@@ -285,6 +287,7 @@ class Window(W.QMainWindow):
 
     def controls(self, online):
         self.tools.controls(online)
+        self.advanced.controls(online)
         self.sensor_errors.clear()
         self.sensors.retry.setEnabled(False)
         self.sensors.show_readings({}, [])

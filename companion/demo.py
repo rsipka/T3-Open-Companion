@@ -4,6 +4,7 @@ import re
 import time
 from collections import deque
 
+from .demo_advanced import DemoAdvanced
 from .management import LOG_FILES, RECORD, crc8
 from .settings import SETTINGS
 from .transport import ReplyReader
@@ -18,6 +19,7 @@ class Demo:
             + b"".join(f"{i * 1000},0,6,SYS,DEMO,0,0\n".encode() for i in range(100))
         }
         self.start = time.monotonic()
+        self.client = DemoAdvanced(self)
         self.clock = None
         self.active = False
         self.events = deque(
@@ -32,6 +34,7 @@ class Demo:
         pass
 
     async def close(self):
+        await self.client.stop_notify(None)
         self.reader.feed_eof()
 
     async def send(self, data):
@@ -39,6 +42,8 @@ class Demo:
         cmd = data.decode().strip().upper()
         if "?" not in cmd:
             key, _, value = cmd.partition(" ")
+            if self.client.write(key, data.decode().strip().partition(" ")[2]):
+                return
             if key == "SYST:TIME:EPOCH":
                 self.clock = float(value) - time.monotonic()
                 self.event("TIME_SYNC")
@@ -80,6 +85,9 @@ class Demo:
             )
 
     def reply(self, cmd):
+        advanced = self.client.reply(cmd)
+        if advanced is not None:
+            return advanced
         if cmd == "SYST:LOG:COUN?":
             return f"{len(self.events)},0"
         if cmd == "SYST:LOG:POP?":

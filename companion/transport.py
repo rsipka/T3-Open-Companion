@@ -76,10 +76,10 @@ class Session:
             with suppress(Exception):
                 await asyncio.wait_for(self.link.close(), 4)
 
-    async def query(self, command, *, write=None):
+    async def query(self, command, *, write=None, timeout=None):
         # Keep a setter and its verification together. Never replay a failed request.
         async with self.lock:
-            return await self._exchange(command, write)
+            return await self._exchange(command, write, timeout)
 
     async def guarded_write(self, command, write, check):
         """Keep final precondition, setter and readback on one locked stream."""
@@ -87,14 +87,24 @@ class Session:
             check(await self._exchange(command, None))
             return await self._exchange(command, write)
 
-    async def _exchange(self, command, write):
+    async def final_write(self, status, check, command):
+        """One terminal command that reboots the instrument without replying."""
+        async with self.lock:
+            check(await self._exchange(status, None))
+            try:
+                async with asyncio.timeout(self.timeout):
+                    await self.link.send(encode(command, False))
+            finally:
+                await self.close()
+
+    async def _exchange(self, command, write, timeout=None):
         payload = encode(command)
         if self.closed:
             raise ConnectionError("Session closed")
         command_to_send = write() if callable(write) else write
         setter = encode(command_to_send, False) if command_to_send is not None else None
         try:
-            async with asyncio.timeout(self.timeout):
+            async with asyncio.timeout(self.timeout if timeout is None else timeout):
                 if setter:
                     await self.link.send(setter)
                 await self.link.send(payload)

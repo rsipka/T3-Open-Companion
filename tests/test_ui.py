@@ -364,6 +364,68 @@ def test_entry_point(monkeypatch, tmp_path):
             with (tmp_path / "converted.csv").open() as f:
                 assert float(next(csv.DictReader(f))["amps"]) < 0
 
+            advanced = window.advanced
+            window.tabs.setCurrentIndex(advanced.index)
+            advanced.tabs.setCurrentIndex(2)
+            advanced.diagnostic.click()
+            await until(
+                lambda: not advanced.busy and advanced.diag_table.rowCount() > 10
+            )
+            assert advanced.diag_table.item(0, 1).text().startswith("ATORCH,T3")
+            advanced.tabs.setCurrentIndex(1)
+            advanced.cal_read.click()
+            await until(
+                lambda: not advanced.busy and advanced.cal_table.rowCount() == 8
+            )
+
+            async def type_answer(button, word):
+                button.click()
+                await until(
+                    lambda: isinstance(
+                        ui.W.QApplication.activeModalWidget(), ui.W.QInputDialog
+                    )
+                )
+                dialog = ui.W.QApplication.activeModalWidget()
+                dialog.setTextValue(word)
+                dialog.accept()
+                await until(lambda: not advanced.busy)
+
+            await type_answer(advanced.execute, "cancel")
+            assert link.client.zero == "0,0"
+            await type_answer(advanced.execute, "ZERO")
+            assert link.client.zero != "0,0"
+            advanced.tabs.setCurrentIndex(0)
+            link.settings["SENS:MIC:STATE"] = "1"
+            advanced.duration.setValue(500)
+            advanced.record.click()
+            await save_as("capture.wav")
+            await until(
+                lambda: isinstance(
+                    ui.W.QApplication.activeModalWidget(), ui.W.QMessageBox
+                )
+            )
+            ui.W.QApplication.activeModalWidget().button(ui.W.QMessageBox.Yes).click()
+            await until(lambda: not advanced.busy)
+            assert (tmp_path / "capture.wav").read_bytes()[:4] == b"RIFF", (
+                advanced.result.text()
+            )
+            from test_advanced import package
+
+            path = tmp_path / "test.t3ota"
+            path.write_bytes(package())
+            advanced.tabs.setCurrentIndex(3)
+            advanced.choose.click()
+            await save_as("test.t3ota")
+            await until(lambda: advanced.image is not None and not advanced.busy)
+            await type_answer(advanced.stage, "STAGE")
+            assert link.client.ota == 1, advanced.result.text()
+            advanced.verify.click()
+            await until(lambda: link.client.ota == 2 and not advanced.busy)
+            await type_answer(advanced.install, "INSTALL wrong")
+            assert not link.client.installed
+            await answer(advanced.discard)
+            await until(lambda: not advanced.busy and link.client.ota == 0)
+            window.tabs.setCurrentIndex(0)
             link.logs["events.csv"] = b"example event"
             for word in ("no", "ERASE"):
                 tools.erase.click()

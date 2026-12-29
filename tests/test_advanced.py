@@ -1,0 +1,234 @@
+import asyncio
+import binascii
+import io
+import lzma
+import struct
+import wave
+import zlib
+from unittest.mock import AsyncMock
+
+import pytest
+
+from companion import calibration as cal
+from companion import capture
+from companion import firmware as fw
+from companion.demo import Demo
+from companion.t3 import T3
+from companion.transport import Session
+
+
+def package():
+    raw = bytes(range(256)) * 4
+    zipped = lzma.compress(
+        raw,
+        format=lzma.FORMAT_ALONE,
+        filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 32768}],
+    )
+    header = struct.pack(
+        "<4sHHIIIIIHH8s20s",
+        b"T3O1",
+        1,
+        2,
+        0,
+        len(zipped),
+        len(raw),
+        zlib.crc32(zipped),
+        zlib.crc32(raw),
+        binascii.crc_hqx(raw, 0),
+        0,
+        b"AC707N",
+        bytes(20),
+    )
+    return header + struct.pack("<I", zlib.crc32(header)) + zipped
+
+
+@pytest.mark.parametrize("index", [0, 10, 32, 63, 70, -1])
+def test_bad_package(index):
+    raw = bytearray(package())
+    raw[index] ^= 1
+    with pytest.raises(ValueError):
+        fw.inspect_image(bytes(raw))
+
+
+async def test_update_simulator():
+    demo = Demo()
+    files = demo.logs.copy()
+    session = Session(demo)
+    image = fw.inspect_image(package())
+    with pytest.raises(ValueError):
+        await fw.install(session, image)
+    await fw.stage(session.query, image, lambda *_: None, asyncio.Event())
+    assert demo.logs == files and demo.client.stage == image.raw
+    assert await fw.verify(session.query, image)
+    assert not demo.client.installed
+    await fw.install(session, image)
+    assert demo.client.installed and session.closed and demo.logs == files
+
+
+@pytest.mark.parametrize("feature", ["arm", "diag", "logs", "position", "crc", "busy"])
+async def test_ota_interlocks(feature):
+    demo = Demo()
+    demo.send = AsyncMock(wraps=demo.send)
+    session = Session(demo)
+    original = demo.reply
+
+    def changed(cmd):
+        if cmd == fw.STATUS and feature == "arm":
+            return "0,0,0,0,0,0"
+        if feature == "diag" and cmd == "SYST:DIAG?":
+            return "1"
+        if cmd == "SYST:OTA:POS?" and demo.client.stage:
+            if feature == "position":
+                return "1,0,1,0,1"
+            if feature == "crc":
+                return f"1,{len(demo.client.stage)},{demo.client.total},0,0"
+        return original(cmd)
+
+    demo.reply = changed
+    demo.active = feature == "logs"
+    if feature == "busy":
+        demo.client.ota = 1
+    with pytest.raises(ValueError):
+        await fw.stage(
+            session.query, fw.inspect_image(package()), lambda *_: None, asyncio.Event()
+        )
+    sent = [c.args[0] for c in demo.send.await_args_list]
+    assert b"SYST:OTA:COMM\n" not in sent
+    if feature not in ("position", "crc"):
+        assert not any(b"OTA:BEG" in msg for msg in sent)
+
+
+async def test_calibration():
+    demo = Demo()
+    query = Session(demo).query
+    for cmd in [
+        cal.CURRENT,
+        cal.TARE,
+        cal.TARE + ":CLE",
+        cal.PRESSURE,
+        cal.IMU,
+        cal.RIPPLE,
+        "CAL:STOR",
+        cal.IMU + ":CLE",
+        "CAL:LOAD",
+    ]:
+        before = await cal.snapshot(query, cmd)
+        values = {cal.IMU: (1, 0, 0, 1, 1, 1), cal.RIPPLE: (1, 2, 0, 0)}.get(cmd, ())
+        await cal.apply(query, cmd, before, values)
+    assert (await query("SENS:ACC:CAL?")).startswith("1.00,")
+    with pytest.raises(ValueError, match="changed"):
+        await cal.apply(query, cal.IMU, "stale", values)
+    with pytest.raises(ValueError):
+        cal.coefficients(cal.RIPPLE, (99, 0, 0, 0))
+
+
+@pytest.mark.parametrize(
+    "codec,mode", [("ADPCM", "ONESHOT"), ("PCM16", "ONESHOT"), ("ADPCM", "STREAM")]
+)
+async def test_audio(codec, mode):
+    demo = Demo()
+    demo.settings["SENS:MIC:STATE"] = "1"
+    stop = asyncio.Event()
+
+    def progress(text):
+        if mode == "STREAM" and "Received" in text:
+            stop.set()
+
+    async with asyncio.timeout(4):
+        data = await capture.record(
+            T3(Session(demo)), 16000, codec, 500, mode, stop, progress
+        )
+    with wave.open(io.BytesIO(data)) as file:
+        assert file.getframerate() == 16000 and file.getsampwidth() == 2
+        if mode == "ONESHOT":
+            assert file.getnframes() == 8000
+        assert file.getnframes() > 0 and file.getnchannels() == 1
+    assert not demo.client.callback
+
+
+def test_audio_bounds():
+    with pytest.raises(ValueError):
+        capture.check_size(48000, "PCM16", 1000, "ONESHOT")
+    with pytest.raises(ValueError):
+        capture.check_size(32000, "ADPCM", 1000, "STREAM")
+    assert capture.decode(b"\0\0\0\0\x17") == struct.pack("<3h", 0, 11, 17)
+
+
+def packet(flags, seq=0):
+    data = struct.pack("<4sHBBHH", b"T3A1", seq, 1, flags, 16000, 4)
+    body = bytes(4)
+    return data + struct.pack("<H", binascii.crc_hqx(data + body, 65535)) + body
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        packet(1)[:-1],
+        packet(1)[:-1] + b"!",
+        packet(9),
+        packet(1, 2),
+        packet(0),
+        packet(5),
+    ],
+)
+def test_bad_packets(bad):
+    with pytest.raises(ValueError):
+        capture.Recording(16000, "PCM16").feed(bad)
+
+
+async def test_unarmed_audio_cannot_start():
+    demo = Demo()
+    demo.send = AsyncMock(wraps=demo.send)
+    with pytest.raises(ValueError, match="microphone"):
+        await capture.record(
+            T3(Session(demo)),
+            16000,
+            "ADPCM",
+            500,
+            "ONESHOT",
+            asyncio.Event(),
+            lambda *_: None,
+        )
+    assert all(b"?" in call.args[0] for call in demo.send.await_args_list)
+    assert demo.client.callback is None
+
+
+async def test_abort_before_stage_leaves_flash_untouched():
+    demo = Demo()
+    cancel = asyncio.Event()
+    cancel.set()
+    with pytest.raises(ValueError, match="cancelled"):
+        await fw.stage(
+            Session(demo).query, fw.inspect_image(package()), lambda *_: None, cancel
+        )
+    assert demo.client.ota == 0
+
+
+async def test_final_arm_change_prevents_commit():
+    demo = Demo()
+    session = Session(demo)
+    image = fw.inspect_image(package())
+    await fw.stage(session.query, image, lambda *_: None, asyncio.Event())
+    await fw.verify(session.query, image)
+    original = session.final_write
+
+    async def disarm(*args):
+        reply = demo.reply
+        demo.reply = lambda cmd: (
+            reply(cmd).replace("2,1,", "2,0,", 1) if cmd == fw.STATUS else reply(cmd)
+        )
+        await original(*args)
+
+    session.final_write = disarm
+    with pytest.raises(ValueError, match="state changed"):
+        await fw.install(session, image)
+    assert not demo.client.installed
+
+
+async def test_diagnostics_query_only():
+    demo = Demo()
+    session = Session(demo)
+    for command in cal.DIAGNOSTICS.values():
+        assert command.split()[0].endswith("?")
+        assert await session.query(command)
+    assert demo.client.ota == 0 and not demo.client.installed
