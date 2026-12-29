@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from companion.transport import RX, TX, Nordic, Session, Tcp, encode
+from companion.transport import MAX_REPLY_BYTES, RX, TX, Nordic, Session, Tcp, encode
 
 
 @pytest.mark.parametrize(
@@ -16,10 +16,11 @@ def test_console(bad):
 
 async def test_loopback():
     seen = []
+    headers = b"MEAS:VOLT?," * 400 + b"FETCh?"
 
     async def gateway(reader, writer):
         try:
-            for reply in [b"one\r\n", b"two\n"]:
+            for reply in [headers + b"\r\n", b"two\n"]:
                 seen.append(await reader.readline())
                 writer.write(reply[:1])
                 await asyncio.sleep(0.01)
@@ -33,7 +34,7 @@ async def test_loopback():
         await link.open()
         session = Session(link)
         assert await asyncio.gather(session.query("A?"), session.query("B?")) == [
-            "one",
+            headers.decode(),
             "two",
         ]
         assert seen == [b"A?\n", b"B?\n"]
@@ -62,6 +63,13 @@ async def test_nordic(monkeypatch):
         for c in calls
     )
     assert b"".join(c.args[1] for c in calls) == encode(command)
+    headers = b"MEAS:VOLT?," * 400 + b"FETCh?"
+    task = asyncio.create_task(session.query("SYST:HELP:HEADers?"))
+    for offset in range(0, len(headers), 20):
+        await asyncio.sleep(0)
+        link.receive(None, headers[offset : offset + 20])
+    link.receive(None, b"\n")
+    assert await task == headers.decode()
     factory.call_args.kwargs["disconnected_callback"](None)
     with pytest.raises(ConnectionError):
         await session.query("*IDN?")
@@ -147,3 +155,43 @@ async def test_guarded_write_excludes_interleaved_settings():
         b"DATA:LOG:EVEN 1",
         b"DATA:LOG:EVEN?",
     ]
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
+async def test_reply_limit_and_recovery(ending):
+    from companion.transport import ReplyReader
+
+    link = AsyncMock()
+    link.reader = ReplyReader()
+    session = Session(link)
+    full = b"A" * MAX_REPLY_BYTES
+    for _ in range(3):
+        link.reader.feed_data(full)
+        link.reader.feed_data(ending)
+        assert await session.query("Q?") == full.decode()
+    link.reader.feed_data(full + b"B" + ending + b"stale\n")
+    with pytest.raises(ConnectionError, match="exceeds"):
+        await session.query("Q?")
+    link.close.assert_awaited_once()
+    with pytest.raises(ConnectionError, match="closed"):
+        await session.query("Q?")
+
+
+async def test_unterminated_reply_limit():
+    from companion.transport import ReplyReader
+
+    link = AsyncMock()
+    link.reader = ReplyReader()
+    link.reader.feed_data(b"A" * (MAX_REPLY_BYTES + 2))
+    with pytest.raises(ConnectionError, match="exceeds"):
+        await Session(link).query("Q?")
+    link.close.assert_awaited_once()
+
+
+async def test_idle_push_input_is_bounded():
+    from companion.transport import ReplyReader
+
+    reader = ReplyReader()
+    for _ in range(40):
+        reader.feed_data(b"X\n" * 2048)
+    assert isinstance(reader.exception(), ConnectionError)

@@ -6,11 +6,12 @@ from collections import deque
 
 from .management import LOG_FILES, RECORD, crc8
 from .settings import SETTINGS
+from .transport import ReplyReader
 
 
 class Demo:
     def __init__(self):
-        self.reader = asyncio.StreamReader()
+        self.reader = ReplyReader()
         self.settings = {k: spec.default for k, spec in SETTINGS.items()}
         self.logs = {
             "events.csv": b"ts_ms,synced,sev,src,tag,v1,v2\n"

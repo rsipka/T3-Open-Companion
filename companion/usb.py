@@ -7,6 +7,8 @@ from typing import NamedTuple
 import serial
 from serial.tools import list_ports
 
+from .transport import ReplyReader
+
 # These are HID or loader identities. None speaks serial SCPI.
 MAINTENANCE = {(0x0483, 0x5750), (0x0483, 0x5B50), (0x4C4A, 0x2942)}
 
@@ -38,9 +40,8 @@ def candidates():
 class UsbSerial:
     def __init__(self, selection):
         self.selection = selection
-        self.reader = asyncio.StreamReader()
+        self.reader = ReplyReader()
         self.port = self.pump = None
-        self.received = 0
 
     def _open(self):
         if not any(port == self.selection for _, port in candidates()):
@@ -75,10 +76,9 @@ class UsbSerial:
             while True:
                 data = self.port.read(4096)
                 if data:
-                    self.received += len(data)
-                    if self.received > 4096:
-                        raise ValueError("Too much unsolicited serial data")
                     self.reader.feed_data(data)
+                    if self.reader.exception():
+                        return
                 await asyncio.sleep(0.01)
         except (OSError, ValueError) as exc:
             self.reader.set_exception(ConnectionError(f"USB disconnected. {exc}"))
@@ -86,7 +86,6 @@ class UsbSerial:
     async def send(self, data):
         if self.reader.exception():
             raise self.reader.exception()
-        self.received = 0
         if await asyncio.to_thread(self.port.write, data) != len(data):
             raise ConnectionError("Incomplete serial write")
 

@@ -70,6 +70,13 @@ async def test_serial_round_trip(monkeypatch):
             meter.identify(), exchange(b"*IDN?\n", b"ATORCH,T3,USB-DEMO,1")
         )
         assert "USB-DEMO" in identity
+        headers = b"MEAS:VOLT?," * 388 + b"FETCh?"
+        assert len(headers) > 4096
+        result, _ = await asyncio.gather(
+            session.query("SYST:HELP:HEADers?"),
+            exchange(b"SYST:HELP:HEADers?\n", headers),
+        )
+        assert result.encode() == headers
         cycle, _ = await asyncio.gather(
             meter.read_cycle(set(), set(), {}),
             exchange(b"FETCh?\n", b"5,-1,5,0,0,0,0,23"),

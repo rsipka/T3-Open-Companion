@@ -30,6 +30,34 @@ def encode(command, query=True):
     return (command + "\n").encode("ascii")
 
 
+# StreamReader counts bytes preceding LF, including an optional CR.
+MAX_REPLY_BYTES = 64 * 1024
+READER_LIMIT = MAX_REPLY_BYTES + 1
+TOO_LONG = f"SCPI reply exceeds {MAX_REPLY_BYTES} bytes"
+
+
+class ReplyReader(asyncio.StreamReader):
+    """Bound unread data from push sources that cannot pause like TCP."""
+
+    def __init__(self):
+        super().__init__(limit=READER_LIMIT)
+        self.pending = 0
+
+    def feed_data(self, data):
+        if self.exception():
+            return
+        if self.pending + len(data) > 2 * (READER_LIMIT + 1):
+            self.set_exception(ConnectionError("Excess unread SCPI data"))
+            return
+        self.pending += len(data)
+        super().feed_data(data)
+
+    async def readline(self):
+        line = await super().readline()
+        self.pending -= len(line)
+        return line
+
+
 class Session:
     def __init__(self, link, timeout=5):
         self.link = link
@@ -70,10 +98,17 @@ class Session:
                 if setter:
                     await self.link.send(setter)
                 await self.link.send(payload)
-                line = await self.link.reader.readline()
+                try:
+                    line = await self.link.reader.readline()
+                except ValueError as exc:
+                    # StreamReader.readline converts LimitOverrunError to ValueError.
+                    raise ConnectionError(TOO_LONG) from exc
                 if not line.endswith(b"\n"):
                     raise ConnectionError("Connection lost during reply")
-                reply = line[:-1].removesuffix(b"\r").decode("ascii")
+                content = line[:-1].removesuffix(b"\r")
+                if len(content) > MAX_REPLY_BYTES:
+                    raise ConnectionError(TOO_LONG)
+                reply = content.decode("ascii")
                 if reply == "Port already in use":
                     raise ConnectionError("Gateway is in use by another client")
                 return reply
@@ -89,7 +124,9 @@ class Tcp:
         self.writer = None
 
     async def open(self):
-        self.reader, self.writer = await asyncio.open_connection(self.host, self.port)
+        self.reader, self.writer = await asyncio.open_connection(
+            self.host, self.port, limit=READER_LIMIT
+        )
 
     async def send(self, data):
         self.writer.write(data)
@@ -103,7 +140,7 @@ class Tcp:
 
 class Nordic:
     def __init__(self, device):
-        self.reader = asyncio.StreamReader()
+        self.reader = ReplyReader()
         self.client = BleakClient(
             device, disconnected_callback=lambda _: self.reader.feed_eof()
         )
