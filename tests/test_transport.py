@@ -114,3 +114,36 @@ async def test_idle_connection_notices_eof_without_query():
     with pytest.raises(ConnectionError):
         session.check_connection()
     link.send.assert_not_awaited()
+
+
+async def test_guarded_write_excludes_interleaved_settings():
+    from companion.demo import Demo
+
+    link = Demo()
+    session = Session(link)
+    sent = []
+    first = asyncio.Event()
+    original = link.send
+
+    async def send(data):
+        sent.append(data.strip())
+        first.set()
+        await original(data)
+
+    link.send = send
+    status = "DATA:LOG:STAT?"
+
+    def check(reply):
+        assert "EVENTS=0" in reply
+
+    clear = asyncio.create_task(session.guarded_write(status, "DATA:LOG:CLEAR", check))
+    await first.wait()
+    await session.query("DATA:LOG:EVEN?", write="DATA:LOG:EVEN 1")
+    await clear
+    assert sent == [
+        b"DATA:LOG:STAT?",
+        b"DATA:LOG:CLEAR",
+        b"DATA:LOG:STAT?",
+        b"DATA:LOG:EVEN 1",
+        b"DATA:LOG:EVEN?",
+    ]

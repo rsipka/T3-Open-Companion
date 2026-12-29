@@ -78,7 +78,7 @@ async def test_refuse_erase_on_active_or_changed_logs(status):
         files=AsyncMock(return_value={"meas.bin": 48}),
     )
     with pytest.raises(ValueError):
-        await api.clear_logs(meter, {"meas.bin": 24})
+        await api.inventory(meter)
     assert all(not call.kwargs for call in meter.query.await_args_list)
 
 
@@ -89,10 +89,50 @@ async def test_changed_logger_settings_before_start():
     query.assert_awaited_once_with("DATA:LOG:STAT?")
 
 
-async def test_logger_started_during_erase_preflight():
-    files = {"events.csv": 120}
-    query = AsyncMock(side_effect=[STOPPED, STOPPED.replace("ACTIVE=0", "ACTIVE=1")])
-    meter = SimpleNamespace(query=query, files=AsyncMock(return_value=files))
-    with pytest.raises(ValueError, match="status changed"):
-        await api.clear_logs(meter, files)
-    assert all(not call.kwargs for call in query.await_args_list)
+@pytest.mark.parametrize(
+    "change", ["same-size", "events", "active", "missing", "corrupt", "size"]
+)
+async def test_changed_after_backup(tmp_path, change):
+    import zipfile
+
+    from companion.demo import Demo
+    from companion.t3 import T3
+    from companion.transport import Session
+
+    link = Demo()
+    link.logs = {"events.csv": b"original"}
+    meter = T3(Session(link))
+    link.send = AsyncMock(wraps=link.send)
+
+    def progress(done, total):
+        assert done <= total
+
+    backup = await api.backup_logs(meter, tmp_path / "logs.zip", progress)
+    with zipfile.ZipFile(backup.path) as archive:
+        assert archive.read("events.csv") == b"original"
+    if change == "same-size":
+        link.logs["events.csv"] = b"replaced"
+    elif change == "size":
+        link.logs["events.csv"] += b"!"
+    elif change == "missing":
+        backup.path.unlink()
+    elif change == "corrupt":
+        backup.path.write_bytes(b"corrupt")
+    else:
+        # Simulate a touch just before the last locked status request.
+        original = meter.session.guarded_write
+
+        async def race(*args):
+            if change == "events":
+                link.settings["DATA:LOG:EVEN"] = "1"
+            else:
+                link.active = True
+            return await original(*args)
+
+        meter.session.guarded_write = race
+    with pytest.raises((ValueError, FileNotFoundError, zipfile.BadZipFile)):
+        await api.clear_logs(meter, backup, progress)
+    assert link.logs
+    assert all(
+        call.args[0] != b"DATA:LOG:CLEAR\n" for call in link.send.await_args_list
+    )

@@ -167,6 +167,7 @@ class Window(W.QMainWindow):
 
     def build_logs(self):
         layout = self.page("Device logs")
+        self.write_lock = asyncio.Lock()
         self.tools = DeviceTools(self, layout)
         self.convert = W.QCheckBox("Convert measurements to CSV")
         self.refresh = button("List files", lambda: self.run(self.list_files))
@@ -659,6 +660,14 @@ class Window(W.QMainWindow):
             self.read_settings.setEnabled(True)
 
     async def apply_setting(self, key):
+        if self.write_lock.locked():
+            raise ValueError(
+                "A device change is in progress. Try again when it finishes."
+            )
+        async with self.write_lock:
+            await self._apply_setting(key)
+
+    async def _apply_setting(self, key):
         select, _ = self.options[key]
         spec = SETTINGS[key]
         value = (

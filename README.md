@@ -74,7 +74,9 @@ Deadband changes which low currents the meter reports as zero. Changing vibratio
 
 On **Device logs**, read status or choose **Configure** to review the logger settings. Start and stop require confirmation and verify the resulting state. Standalone recording continues after disconnect and is independent of PC CSV recording. CIRC rotates the current measurement file and can replace `meas.old`. STOP stops when full. Event mirroring is independent of measurement logging.
 
-**Erase logs** permanently removes all four device log files, including rotated copies. Back them up first. Stop the logger, disable event mirroring, review the file list and type `ERASE` to proceed. The app rechecks status and file names and sizes, then checks the result. The firmware provides no atomic conditional erase. Avoid concurrent changes since a same-size replacement or a last-moment change can escape detection.
+**Erase logs** permanently removes all four device log files, including rotated copies. Stop the logger and turn off event mirroring first. Choose a new ZIP filename. Companion downloads the originals, checks each file twice and verifies the saved ZIP by reading it back. Review the list and type `ERASE` to proceed. Cancelling leaves the backup intact. After confirmation Companion repeats the downloads, compares every byte with the confirmed recordings and verifies the ZIP again. Keep the backup in place. Allow time for four passes over the device files.
+
+Companion blocks settings changes during this workflow and locks its SCPI session from the final logger check through erase and readback. **Firmware v0.6.1 has no atomic conditional erase.** Leave the T3 controls and other clients idle throughout. The firmware rejects active measurement logging but permits erasure during event mirroring. Changes after the last check of a file or logger flag can still be lost without a backup.
 
 ## Explore a trace
 

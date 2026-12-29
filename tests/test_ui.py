@@ -364,14 +364,24 @@ def test_entry_point(monkeypatch, tmp_path):
             with (tmp_path / "converted.csv").open() as f:
                 assert float(next(csv.DictReader(f))["amps"]) < 0
 
+            link.logs["events.csv"] = b"example event"
             for word in ("no", "ERASE"):
                 tools.erase.click()
+                await save_as(f"{word}.zip")
                 await until(
                     lambda: isinstance(
                         ui.W.QApplication.activeModalWidget(), ui.W.QInputDialog
                     )
                 )
                 dialog = ui.W.QApplication.activeModalWidget()
+                assert "New events" in dialog.labelText()
+                assert window.write_lock.locked()
+                try:
+                    await window.apply_setting("DATA:LOG:EVEN")
+                except ValueError as exc:
+                    assert "in progress" in str(exc)
+                else:
+                    raise AssertionError("Concurrent settings allowed")
                 dialog.setTextValue(word)
                 dialog.accept()
                 await until(lambda: not tools.busy)

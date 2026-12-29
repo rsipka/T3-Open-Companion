@@ -9,7 +9,10 @@ def publish(path: Path, data: bytes | bytearray) -> None:
     # Same directory ensures the publication operation stays on one filesystem.
     with TemporaryDirectory(dir=path.parent, prefix=".t3-") as directory:
         staged = Path(directory) / "data"
-        staged.write_bytes(data)
+        with staged.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
         if os.name == "nt":
             # Windows rename fails when the destination already exists.
             os.rename(staged, path)

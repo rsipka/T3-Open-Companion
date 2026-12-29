@@ -50,30 +50,37 @@ class Session:
 
     async def query(self, command, *, write=None):
         # Keep a setter and its verification together. Never replay a failed request.
-        payload = encode(command)
         async with self.lock:
-            if self.closed:
-                raise ConnectionError("Session closed")
-            command_to_send = write() if callable(write) else write
-            setter = (
-                encode(command_to_send, False) if command_to_send is not None else None
-            )
-            try:
-                async with asyncio.timeout(self.timeout):
-                    if setter:
-                        await self.link.send(setter)
-                    await self.link.send(payload)
-                    line = await self.link.reader.readline()
-                    if not line.endswith(b"\n"):
-                        raise ConnectionError("Connection lost during reply")
-                    reply = line[:-1].removesuffix(b"\r").decode("ascii")
-                    if reply == "Port already in use":
-                        raise ConnectionError("Gateway is in use by another client")
-                    return reply
-            except BaseException:
-                # After a timeout even a complete late line is unsafe to reuse.
-                await self.close()
-                raise
+            return await self._exchange(command, write)
+
+    async def guarded_write(self, command, write, check):
+        """Keep final precondition, setter and readback on one locked stream."""
+        async with self.lock:
+            check(await self._exchange(command, None))
+            return await self._exchange(command, write)
+
+    async def _exchange(self, command, write):
+        payload = encode(command)
+        if self.closed:
+            raise ConnectionError("Session closed")
+        command_to_send = write() if callable(write) else write
+        setter = encode(command_to_send, False) if command_to_send is not None else None
+        try:
+            async with asyncio.timeout(self.timeout):
+                if setter:
+                    await self.link.send(setter)
+                await self.link.send(payload)
+                line = await self.link.reader.readline()
+                if not line.endswith(b"\n"):
+                    raise ConnectionError("Connection lost during reply")
+                reply = line[:-1].removesuffix(b"\r").decode("ascii")
+                if reply == "Port already in use":
+                    raise ConnectionError("Gateway is in use by another client")
+                return reply
+        except BaseException:
+            # After a timeout even a complete late line is unsafe to reuse.
+            await self.close()
+            raise
 
 
 class Tcp:

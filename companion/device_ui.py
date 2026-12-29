@@ -203,22 +203,38 @@ class DeviceTools:
         await self.window.list_files()
 
     async def erase_logs(self):
-        state = await self.refresh_logger()
-        if state.active or state.events:
-            raise ValueError(
-                "Stop the logger and turn off event mirroring before erasing."
-            )
-        files = await self.window.meter.files()
-        expected = {k: v for k, v in files.items() if k in api.LOG_FILES}
-        if not expected:
-            raise ValueError("No saved logs found.")
+        if self.window.write_lock.locked():
+            raise ValueError("Wait for the setting change to finish.")
+        async with self.window.write_lock:
+            self.window.pages.setEnabled(False)
+            try:
+                await self.backup_and_erase()
+            finally:
+                self.window.pages.setEnabled(True)
+
+    def transfer_progress(self, done, total):
+        self.window.progress.setRange(0, max(1, total))
+        self.window.progress.setValue(done)
+
+    async def backup_and_erase(self):
+        meter = self.window.meter
+        await api.inventory(meter)
+        path = await self.window.destination("T3-backup.zip")
+        if not path:
+            return
+        self.window.message.setText("Saving and verifying all device logs…")
+        backup = await api.backup_logs(meter, path, self.transfer_progress)
+        self.window.message.setText(f"Verified backup saved to {path}")
         box = W.QInputDialog(self.window)
         box.setWindowTitle("Erase device logs")
         box.setLabelText(
             "Permanently erase meas.bin, meas.old, events.csv and events.old on this T3?\n"
             + self.window.status.text()
             + "\n"
-            + "\n".join(f"{k}  ·  {v:,} bytes" for k, v in expected.items())
+            + "\n".join(f"{k}  ·  {len(v):,} bytes" for k, v in backup.files.items())
+            + f"\nVerified backup saved to {path}\n"
+            + "\nFirmware cannot erase conditionally. Do not change the meter or use another client. "
+            + "New events written after the final check can be lost without a backup."
             + "\n\nType ERASE to confirm. This cannot be undone."
         )
         for label in box.findChildren(W.QLabel):
@@ -228,7 +244,10 @@ class DeviceTools:
             return
         self.window.files.clear()
         self.window.save.setEnabled(False)
-        self.show_logger(await api.clear_logs(self.window.meter, expected))
+        self.window.message.setText(
+            "Checking device logs against the backup before erasing…"
+        )
+        self.show_logger(await api.clear_logs(meter, backup, self.transfer_progress))
         self.window.message.setText("Verified removal of saved T3 logs.")
         await self.window.list_files()
 

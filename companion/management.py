@@ -5,9 +5,12 @@ import io
 import re
 import struct
 import time
+import zipfile
+from pathlib import Path
 from typing import NamedTuple
 
 from .measurements import timestamp
+from .storage import publish
 
 LOG_FILES = {"meas.bin", "meas.old", "events.csv", "events.old"}
 RECORD = struct.Struct("<QiiIhBB")
@@ -176,18 +179,82 @@ async def set_logging(query, active, expected=None):
     return result
 
 
-async def clear_logs(meter, expected):
+class Backup(NamedTuple):
+    path: Path
+    files: dict[str, bytes]
+    status: Logger
+
+    def verify(self):
+        with zipfile.ZipFile(self.path) as archive:
+            if archive.namelist() != list(self.files) or any(
+                archive.read(name) != data for name, data in self.files.items()
+            ):
+                raise ValueError("Backup differs from the verified recordings.")
+
+
+async def inventory(meter):
+    files = await meter.files()
     status = await logger_status(meter.query)
     if status.active or status.events:
         raise ValueError(
             "Stop measurement logging and disable event mirroring before erasing."
         )
-    current = await meter.files()
-    if not expected or expected != {k: v for k, v in current.items() if k in LOG_FILES}:
-        raise ValueError("Log list changed. Review the files again.")
-    if await logger_status(meter.query) != status:
-        raise ValueError("Logger status changed. Review the files again.")
-    result = Logger.parse(await meter.query("DATA:LOG:STAT?", write="DATA:LOG:CLEAR"))
+    if not files:
+        raise ValueError("No saved logs found.")
+    if files.keys() - LOG_FILES or status.size != files.get("meas.bin", 0):
+        raise ValueError("Cannot verify the complete device log list.")
+    return files, status
+
+
+async def read_logs(meter, sizes, progress):
+    result = {}
+    total = sum(sizes.values()) * 2
+    done = 0
+    for name, size in sizes.items():
+        data = await meter.download(
+            name, size, lambda n, base=done: progress(base + n, total)
+        )
+        if len(data) != size:
+            raise ValueError("Incomplete recording.")
+        result[name] = bytes(data)
+        done += 2 * size
+    return result
+
+
+async def backup_logs(meter, path, progress):
+    sizes, status = await inventory(meter)
+    data = await read_logs(meter, sizes, progress)
+    if await inventory(meter) != (sizes, status):
+        raise ValueError("Device logs changed during backup.")
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for name, raw in data.items():
+            archive.writestr(name, raw)
+    publish(path, output.getvalue())
+    backup = Backup(path, data, status)
+    backup.verify()
+    return backup
+
+
+async def clear_logs(meter, backup, progress):
+    sizes = {name: len(data) for name, data in backup.files.items()}
+    expected = (sizes, backup.status)
+    if await inventory(meter) != expected:
+        raise ValueError("Log list or logger status changed. Review the files again.")
+    if await read_logs(meter, sizes, progress) != backup.files:
+        raise ValueError("Log content changed since backup. Erase cancelled.")
+    if await meter.files() != sizes:
+        raise ValueError("Log list changed. Erase cancelled.")
+    backup.verify()
+
+    def check(line):
+        if Logger.parse(line) != backup.status:
+            raise ValueError("Logger status changed. Erase cancelled.")
+
+    # v0.6.1 has no conditional CLEAR. The lock only excludes our own traffic.
+    result = Logger.parse(
+        await meter.session.guarded_write("DATA:LOG:STAT?", "DATA:LOG:CLEAR", check)
+    )
     if (
         result.active
         or result.events
