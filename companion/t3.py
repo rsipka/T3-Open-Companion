@@ -5,6 +5,7 @@ import math
 import re
 from typing import NamedTuple
 
+from .measurements import FIELDS
 from .settings import SETTINGS
 
 
@@ -18,6 +19,19 @@ class Sample(NamedTuple):
     dm_volts: float
     celsius: float
     ohms: float | None
+    extra: dict | None = None
+
+    def reading(self, key):
+        if key in self._fields:
+            return getattr(self, key)
+        return self.extra.get(key) if self.extra else None
+
+    def csv_values(self):
+        data = self.extra or {}
+        return (*self[:-1], *(data.get(k) for k in FIELDS))
+
+
+CSV_FIELDS = (*Sample._fields[:-1], *FIELDS)
 
 
 def snapshot(line):

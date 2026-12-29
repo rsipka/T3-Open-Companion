@@ -8,6 +8,10 @@ import pyqtgraph as pg
 from PySide6 import QtWidgets as W
 from PySide6.QtCore import Signal
 
+from .measurements import CHANNELS as SENSOR_CHANNELS
+
+MAX_GRAPHS = 9
+
 METRICS = {
     "volts": ("Voltage", "V", "#6ae2cb", 6),
     "amps": ("Current", "A", "#81bcff", 6),
@@ -21,6 +25,7 @@ CHANNELS = {
     "amp_hours": ("Charge", "Ah", "#d4eb81", 6),
     "dp_volts": ("USB D+", "V", "#ff97ce", 4),
     "dm_volts": ("USB D−", "V", "#7ee4ff", 4),
+    **SENSOR_CHANNELS,
 }
 WINDOWS = {
     "10 s": 10,
@@ -51,6 +56,7 @@ class Trace(W.QWidget):
         layout.addLayout(header)
         self.key = None
         self.channel = W.QComboBox()
+        self.channel.setMaxVisibleItems(14)
         for key, (title, unit, *_) in CHANNELS.items():
             self.channel.addItem(f"{title}  ·  {unit}", key)
         self.channel.setCurrentIndex(index)
@@ -89,14 +95,14 @@ class Trace(W.QWidget):
             self.cursor.setStyleSheet(f"color:{color}")
             self.chart.getAxis("left").setTextPen(color)
         self.values = np.array(
-            [np.nan if s is None else getattr(s, key) for _, s in points], dtype=float
+            [np.nan if s is None else s.reading(key) for _, s in points], dtype=float
         )
         self.curve.setData(
             times,
             self.values,
             pen=pg.mkPen(color, width=2),
             connect="finite",
-            symbol="o" if len(times) == 1 else None,
+            symbol="o" if len(times) == 1 and np.isfinite(self.values[0]) else None,
             symbolSize=5,
             symbolBrush=color,
         )
@@ -145,7 +151,7 @@ class Graphs(W.QWidget):
         toolbar = W.QHBoxLayout()
         layout.addLayout(toolbar)
         self.count = W.QComboBox()
-        self.count.addItems([str(i + 1) for i in range(len(CHANNELS))])
+        self.count.addItems([str(i + 1) for i in range(MAX_GRAPHS)])
         self.count.setCurrentIndex(1)
         toolbar.addWidget(W.QLabel("Graphs"))
         toolbar.addWidget(self.count)
@@ -198,7 +204,7 @@ class Graphs(W.QWidget):
         self.stack.setHorizontalSpacing(18)
         self.stack.setColumnStretch(0, 1)
         self.stack.setColumnStretch(1, 1)
-        self.slots = [Trace(i) for i in range(len(CHANNELS))]
+        self.slots = [Trace(i) for i in range(MAX_GRAPHS)]
         self.master = self.slots[0].view
         self.syncing = False
         for trace in self.slots:

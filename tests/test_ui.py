@@ -228,6 +228,44 @@ def test_entry_point(monkeypatch, tmp_path):
             assert graphs.pause.isChecked()
             graphs.window.setCurrentText("All")
             assert graphs.times[graphs.visible()] == list(range(31))
+            graphs.history.clear()  # Discard the synthetic 0–30 s timeline.
+            # Enable optional monitors only on the simulator, then exercise
+            # acquisition, sensor views, a new trace and both CSV paths.
+            link.settings.update({"SENS:MIC:STATE": "1", "SENS:VIB:STATE": "1"})
+            window.tabs.setCurrentWidget(window.sensors)
+            for check in window.sensors.checks.values():
+                check.click()
+            graphs.traces[0].channel.setCurrentIndex(
+                graphs.traces[0].channel.findData("pressure_hpa")
+            )
+            graphs.pause.click()
+            window.record.click()
+            await save_as("sensors.csv")
+            await until(
+                lambda: (
+                    window.recording
+                    and window.rows
+                    and graphs.points[-1][1].reading("band_32") is not None
+                )
+            )
+            window.record.click()
+            assert window.sensors.bars.isVisible()
+            assert window.sensors.labels["orientation"].text() == "TRACK"
+            assert "uptime" in window.sensors.labels["voltage_peak_ms"].text()
+            assert graphs.traces[0].values[-1] > 900
+            graphs.pause.click()
+            window.tabs.setCurrentIndex(0)
+            graphs.export.emit("csv")
+            await save_as("measurements.csv")
+            await until(lambda: (tmp_path / "measurements.csv").exists())
+            for filename in ("sensors.csv", "measurements.csv"):
+                with (tmp_path / filename).open() as f:
+                    row = list(csv.DictReader(f))[-1]
+                    assert (
+                        row["band_32"]
+                        and row["pressure_hpa"]
+                        and row["vibration_rms_mg"]
+                    )
             checks.append(True)
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)

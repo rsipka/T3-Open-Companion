@@ -13,9 +13,11 @@ from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
 from .demo import Demo
 from .editors import editor
 from .graphs import METRICS, Graphs
+from .measurements import acquire
+from .sensors import Sensors
 from .settings import GROUPS, NOTES, SETTINGS, SWITCH
 from .storage import publish
-from .t3 import T3, Sample
+from .t3 import CSV_FIELDS, T3
 from .transport import Nordic, Session, Tcp, discover
 
 
@@ -90,6 +92,10 @@ class Window(W.QMainWindow):
         self.tabs = W.QTabWidget()
         layout.addWidget(self.tabs)
         self.build_dashboard()
+        self.sensors = Sensors()
+        self.sensor_errors = {}
+        self.sensors.retry.clicked.connect(self.sensor_errors.clear)
+        self.tabs.addTab(self.sensors, "Sensors")
         self.build_logs()
         self.build_settings()
         self.build_console()
@@ -252,6 +258,9 @@ class Window(W.QMainWindow):
             widget.setVisible(self.mode.currentIndex() == 1)
 
     def controls(self, online):
+        self.sensor_errors.clear()
+        self.sensors.retry.setEnabled(False)
+        self.sensors.show_readings({}, [])
         for widget in (self.mode, self.devices, self.scan, self.host, self.port):
             widget.setEnabled(not online)
         for widget in (
@@ -376,6 +385,7 @@ class Window(W.QMainWindow):
                 sample = await self.meter.read()
             except ValueError as exc:
                 self.graphs.append(time.monotonic() - self.start, None)
+                self.sensors.show_readings({}, ["Electrical snapshot"])
                 errors += 1
                 for label in self.values.values():
                     label.setText("—")
@@ -387,17 +397,29 @@ class Window(W.QMainWindow):
                 if errors:
                     self.message.setText("Measurements resumed")
                 errors = 0
-                self.show_sample(sample)
+                recording = self.recording
+                elapsed = time.monotonic() - self.start
+                utc = datetime.now(UTC).isoformat()
+                channels = {trace.channel.currentData() for trace in self.graphs.traces}
+                data, failures = await acquire(
+                    self.meter.query,
+                    self.sensors.enabled_groups(),
+                    channels,
+                    self.sensor_errors,
+                )
+                self.sensors.retry.setEnabled(bool(self.sensor_errors))
+                self.sensors.show_readings(data, failures)
+                self.show_sample(sample._replace(extra=data), elapsed, utc, recording)
             await asyncio.sleep(int(self.rate.currentText().split()[0]) / 1000)
 
-    def show_sample(self, sample):
-        self.graphs.append(time.monotonic() - self.start, sample)
+    def show_sample(self, sample, elapsed, utc, recording):
+        self.graphs.append(elapsed, sample)
         for key, label in self.values.items():
             value = getattr(sample, key)
             label.setText("—" if value is None else f"{value:.{METRICS[key][3]}f}")
-        if self.recording:
+        if recording is not None and recording is self.recording:
             try:
-                self.writer.writerow([datetime.now(UTC).isoformat(), *sample])
+                self.writer.writerow([utc, *sample.csv_values()])
                 self.recording.flush()
                 self.rows += 1
                 self.record.setText(f"Stop CSV  •  {self.rows}")
@@ -425,10 +447,10 @@ class Window(W.QMainWindow):
             else:
                 stream = io.StringIO(newline="")
                 writer = csv.writer(stream)
-                writer.writerow(["elapsed_s", *Sample._fields])
-                empty = (None,) * len(Sample._fields)
+                writer.writerow(["elapsed_s", *CSV_FIELDS])
+                empty = (None,) * len(CSV_FIELDS)
                 writer.writerows(
-                    (t, *(sample if sample is not None else empty))
+                    (t, *(sample.csv_values() if sample is not None else empty))
                     for t, sample in points
                 )
                 publish(path, stream.getvalue().encode("utf8"))
@@ -471,7 +493,7 @@ class Window(W.QMainWindow):
             try:
                 self.recording = path.open("x", encoding="utf8", newline="")
                 self.writer = csv.writer(self.recording)
-                self.writer.writerow(["utc", *Sample._fields])
+                self.writer.writerow(["utc", *CSV_FIELDS])
                 self.recording.flush()
                 self.rows = 0
                 self.record.setText("Stop CSV")

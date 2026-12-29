@@ -1,0 +1,99 @@
+from unittest.mock import AsyncMock
+
+import pytest
+
+from companion.demo import Demo
+from companion.measurements import (
+    BANDS,
+    CHANNELS,
+    FIELDS,
+    GROUPS,
+    acquire,
+    parse,
+    timestamp,
+)
+from companion.t3 import CSV_FIELDS, snapshot
+
+
+def test_attitude_and_signed_axes():
+    assert parse("MEAS:ORI?", "-88.2,9.91E37,2.4") == {
+        "pitch_deg": -88.2,
+        "roll_deg": None,
+        "tilt_deg": 2.4,
+    }
+    assert parse("MEAS:VIB:ACC?", "-120,0,997,1004")["accel_x_mg"] == -120
+    assert parse("MEAS:ORI:STATE?", "LEVEL,REL1")["reference"] == "REL1"
+
+
+@pytest.mark.parametrize(
+    ("cmd", "reply"),
+    [
+        ("MEAS:MIC:SPEC?", ",".join(["0"] * 31)),
+        ("MEAS:MIC:SPEC?", ",".join(["105"] * 32)),
+        ("MEAS:MIC:LEV?", "106"),
+        ("MEAS:MIC:ZONE?", "UNKNOWN"),
+        ("MEAS:ORI:STATE?", "LEVEL,REL2"),
+        ("MEAS:VIB:ACC?", "1,2"),
+        ("SENS:PEAK:VOLT:TIME?", "123,2"),
+        ("SENS:SAMP:STATUS?", "CFG=10,REAL=11"),
+        ("MEAS:PRES?", ""),
+    ],
+)
+def test_bad_sensor_reply(cmd, reply):
+    with pytest.raises(ValueError):
+        parse(cmd, reply)
+
+
+def test_device_clock():
+    assert timestamp(0, 0) == "—"
+    assert timestamp(8765, 0) == "8.765 s uptime"
+    assert timestamp(1704067200123, 1) == "2024-01-01 00:00:00.123 UTC"
+
+
+async def test_default_and_selective_polling():
+    query = AsyncMock(return_value="1,2,3")
+    assert await acquire(query, set(), {"volts", "amps"}) == ({}, [])
+    query.assert_not_awaited()
+    data, errors = await acquire(query, set(), {"roll_deg", "pitch_deg"})
+    query.assert_awaited_once_with("MEAS:ORI?")
+    assert not errors and data["roll_deg"] == 2
+
+
+async def test_disabled_monitors():
+    query = AsyncMock(side_effect=["0", "OFF"])
+    data, failures = await acquire(query, {"Vibration", "Audio"}, set())
+    assert len(failures) == 2 and data == {"zone": "OFF"}
+    assert [c.args[0] for c in query.await_args_list] == [
+        "SENS:VIB:STATE?",
+        "MEAS:MIC:ZONE?",
+    ]
+
+
+async def test_pause_and_recover():
+    errors = {}
+    query = AsyncMock(side_effect=["", "", "", "992.12"])
+    for _ in range(4):
+        data, failures = await acquire(query, set(), {"pressure_hpa"}, errors)
+        assert not data and failures
+    assert query.await_count == 3
+    errors.clear()
+    assert await acquire(query, set(), {"pressure_hpa"}, errors) == (
+        {"pressure_hpa": 992.12},
+        [],
+    )
+
+
+async def test_full_snapshot():
+    demo = Demo()
+    demo.settings.update({"SENS:MIC:STATE": "1", "SENS:VIB:STATE": "1"})
+    sample = snapshot(demo.reply("FETCH?"))
+    query = AsyncMock(side_effect=demo.reply)
+    data, errors = await acquire(query, set(GROUPS), set(CHANNELS))
+    assert not errors and set(data) == set(FIELDS)
+    assert all(c.args[0].endswith("?") for c in query.await_args_list)
+    assert len({c.args[0] for c in query.await_args_list}) == query.await_count
+    row = dict(zip(CSV_FIELDS, sample._replace(extra=data).csv_values(), strict=True))
+    assert row["amps"] < 0 and row["actual_hz"] == 100
+    assert len(BANDS) == 32 and all(0 <= row[k] <= 100 for k in BANDS)
+    assert set(CHANNELS) <= set(row)
+    assert len(set(CSV_FIELDS)) == len(CSV_FIELDS)
