@@ -319,6 +319,63 @@ def test_entry_point(monkeypatch, tmp_path):
             link.reply = original_reply
             await until(lambda: window.values["volts"].text() != "—")
             assert window.message.text() == "Electrical measurements resumed"
+            tools = window.tools
+
+            async def answer(button, choice=ui.W.QMessageBox.Yes):
+                button.click()
+                await until(
+                    lambda: isinstance(
+                        ui.W.QApplication.activeModalWidget(), ui.W.QMessageBox
+                    )
+                )
+                ui.W.QApplication.activeModalWidget().button(choice).click()
+
+            tools.info.click()
+            await until(lambda: tools.details.rowCount() > 1)
+            await answer(tools.sync, ui.W.QMessageBox.Cancel)
+            await until(lambda: not tools.busy)
+            assert link.clock is None
+            await answer(tools.sync)
+            await until(lambda: not tools.busy and link.clock is not None)
+            assert tools.details.rowCount() > 1
+            await answer(tools.watch)
+            await until(lambda: len(tools.events) >= 2)
+            tools.watch.click()
+            await until(tools.watch.isEnabled)
+            tools.export.click()
+            await save_as("events-view.csv")
+            await until(lambda: (tmp_path / "events-view.csv").exists())
+            assert "BOOT" in (tmp_path / "events-view.csv").read_text()
+            await answer(tools.start)
+            await until(lambda: not tools.busy and link.logs.get("meas.bin"))
+            await answer(tools.stop)
+            await until(lambda: not tools.busy and not link.active)
+            window.files.setCurrentRow(
+                next(
+                    i
+                    for i in range(window.files.count())
+                    if window.files.item(i).text().startswith("meas.bin")
+                )
+            )
+            window.convert.setChecked(True)
+            window.save.click()
+            await save_as("converted.csv")
+            await until(lambda: (tmp_path / "converted.csv").exists())
+            with (tmp_path / "converted.csv").open() as f:
+                assert float(next(csv.DictReader(f))["amps"]) < 0
+
+            for word in ("no", "ERASE"):
+                tools.erase.click()
+                await until(
+                    lambda: isinstance(
+                        ui.W.QApplication.activeModalWidget(), ui.W.QInputDialog
+                    )
+                )
+                dialog = ui.W.QApplication.activeModalWidget()
+                dialog.setTextValue(word)
+                dialog.accept()
+                await until(lambda: not tools.busy)
+                assert bool(link.logs) == (word != "ERASE")
             checks.append(True)
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)

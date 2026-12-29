@@ -83,6 +83,11 @@ GROUPS = {
         "SENS:MIC:DWEL": Setting("Minimum dwell · ms", "300", limits=(0, 10000)),
     },
     "Device logger": {
+        "DATA:LOG:MODE": Setting("When full", "CIRC", ("CIRC", "STOP")),
+        "DATA:LOG:MAXS": Setting(
+            "Maximum file size · bytes", "524288", limits=(16384, 655360)
+        ),
+        "DATA:LOG:EVEN": Setting("Mirror events to flash", "0", SWITCH),
         "DATA:LOG:INT": Setting(
             "Flash logging interval · ms", "1000", limits=(100, 60000)
         ),
@@ -94,5 +99,5 @@ NOTES = {
     "Vibration": "Changing range clears the vibration FIFO and may lower the threshold. Maximum threshold is 1,000 mg per g of range.",
     "Microphone": "Enabling the monitor activates the T3 microphone. This app does not start audio capture. Active capture can prevent changes.",
     "Sound zones": "The low boundary must stay below the high boundary. Levels are relative to the meter.",
-    "Device logger": "Applies to the meter’s internal logger. PC CSV recording is independent. Changing the interval does not start or stop recording.",
+    "Device logger": "CIRC rotates files and can replace meas.old. STOP ends logging at the limit. Event mirroring rotates events.csv separately. Start and stop under Device logs.",
 }

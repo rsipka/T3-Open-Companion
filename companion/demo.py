@@ -2,7 +2,9 @@ import asyncio
 import math
 import re
 import time
+from collections import deque
 
+from .management import LOG_FILES, RECORD, crc8
 from .settings import SETTINGS
 
 
@@ -11,10 +13,16 @@ class Demo:
         self.reader = asyncio.StreamReader()
         self.settings = {k: spec.default for k, spec in SETTINGS.items()}
         self.logs = {
-            "events.csv": b"ts_ms,event\n"
-            + b"".join(f"{i * 1000},DEMO\n".encode() for i in range(100))
+            "events.csv": b"ts_ms,synced,sev,src,tag,v1,v2\n"
+            + b"".join(f"{i * 1000},0,6,SYS,DEMO,0,0\n".encode() for i in range(100))
         }
         self.start = time.monotonic()
+        self.clock = None
+        self.active = False
+        self.events = deque(
+            ["0,0,6,SYS,BOOT,0,0", "50,0,6,PWR,LOAD_ON,5000,100"], maxlen=64
+        )
+        self.next_record = 0
         self.extrema = {}
         self.last = 0
         self.ah = self.wh = 0
@@ -29,17 +37,66 @@ class Demo:
         await asyncio.sleep(0.035)
         cmd = data.decode().strip().upper()
         if "?" not in cmd:
-            key, value = cmd.split()
-            if key == "SENS:VIB:RANG":
-                self.settings["SENS:VIB:THR"] = str(
-                    min(int(value) * 1000, int(self.settings["SENS:VIB:THR"]))
-                )
-            self.settings[key] = value
+            key, _, value = cmd.partition(" ")
+            if key == "SYST:TIME:EPOCH":
+                self.clock = float(value) - time.monotonic()
+                self.event("TIME_SYNC")
+            elif key == "DATA:LOG:START":
+                self.active = True
+                self.next_record = 0
+                self.event("LOG_START")
+            elif key == "DATA:LOG:STOP":
+                self.active = False
+                self.event("LOG_STOP")
+            elif key == "DATA:LOG:CLEAR":
+                if not self.active:
+                    for name in LOG_FILES:
+                        self.logs.pop(name, None)
+                    self.event("LOG_CLEAR")
+            else:
+                if key == "SENS:VIB:RANG":
+                    self.settings["SENS:VIB:THR"] = str(
+                        min(int(value) * 1000, int(self.settings["SENS:VIB:THR"]))
+                    )
+                self.settings[key] = value
+                self.event("CONFIG")
             return
         answer = self.reply(cmd)
         self.reader.feed_data((answer + "\n").encode())
 
+    def stamp(self):
+        return int(
+            (time.monotonic() + (self.clock if self.clock is not None else -self.start))
+            * 1000
+        )
+
+    def event(self, tag):
+        entry = f"{self.stamp()},{int(self.clock is not None)},6,SYS,{tag},0,0"
+        self.events.append(entry)
+        if self.settings["DATA:LOG:EVEN"] == "1":
+            self.logs["events.csv"] = (
+                self.logs.get("events.csv", b"") + (entry + "\n").encode()
+            )
+
     def reply(self, cmd):
+        if cmd == "SYST:LOG:COUN?":
+            return f"{len(self.events)},0"
+        if cmd == "SYST:LOG:POP?":
+            return self.events.popleft() if self.events else "EMPTY"
+        if cmd == "SYST:TIME:EPOCH?":
+            return f"{self.stamp() / 1000:.3f}" if self.clock is not None else "0.000"
+        if cmd == "SYST:TIME:SYNC?":
+            return str(int(self.clock is not None))
+        if cmd == "SYST:UPT?":
+            return f"{time.monotonic() - self.start:.3f}"
+        if cmd == "SYST:INFO:BUILD?":
+            return "0.6.1+simulator"
+        if cmd == "SYST:INFO:URL?":
+            return "https://github.com/ksstech/ate-atorch-t3-open"
+        if cmd == "SYST:COMM:BLE:STATE?":
+            return "SIMULATED"
+        if cmd == "MMEM:STAT?":
+            return "MOUNTED=1,USED_BLK=1,TOTAL_BLK=176,FREE_B=716800,TOTAL_B=720896"
         if cmd == "*IDN?":
             return "ATORCH,T3,SIMULATOR,0.6.1-demo"
         if cmd in ("FETCH?", "FETC?"):
@@ -50,6 +107,26 @@ class Demo:
             self.ah += abs(a) * (t - self.last) / 3600
             self.wh += w * (t - self.last) / 3600
             self.last = t
+            if self.active and t >= self.next_record:
+                self.next_record = t + int(self.settings["DATA:LOG:INT"]) / 1000
+                raw = RECORD.pack(
+                    self.stamp(),
+                    round(v * 1e6),
+                    round(a * 1e6),
+                    round(w * 1e6),
+                    round(250 + 10 * math.sin(t / 5)),
+                    6 + int(self.clock is not None),
+                    0,
+                )[:-1]
+                old = self.logs.get("meas.bin", b"")
+                if len(old) + 24 > int(self.settings["DATA:LOG:MAXS"]):
+                    if self.settings["DATA:LOG:MODE"] == "STOP":
+                        self.active = False
+                    else:
+                        self.logs["meas.old"] = old
+                        old = b""
+                if self.active:
+                    self.logs["meas.bin"] = old + raw + bytes([crc8(raw)])
             for key, number in (("VOLT", v), ("CURR", abs(a)), ("POW", w)):
                 if number > self.extrema.get("MEAS:" + key + ":MAX?", -1):
                     self.extrema["MEAS:" + key + ":MAX?"] = number
@@ -65,7 +142,8 @@ class Demo:
         if cmd[:-1] in self.settings:
             return self.settings[cmd[:-1]] + (",0" if cmd == "DISP:ROT?" else "")
         if cmd == "DATA:LOG:STAT?":
-            return "ACTIVE=0,INT_MS=1000,MODE=CIRC,RECS=0,BYTES=0,DROPS=0,EVENTS=0"
+            size = len(self.logs.get("meas.bin", b""))
+            return f"ACTIVE={int(self.active)},INT_MS={self.settings['DATA:LOG:INT']},MODE={self.settings['DATA:LOG:MODE']},RECS={size // 24},BYTES={size},DROPS=0,EVENTS={self.settings['DATA:LOG:EVEN']}"
         if cmd.startswith("MMEM:CAT?"):
             return "4096,716800" + "".join(
                 f',"{k},F,{len(v)}"' for k, v in self.logs.items()

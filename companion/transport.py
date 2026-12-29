@@ -51,10 +51,13 @@ class Session:
     async def query(self, command, *, write=None):
         # Keep a setter and its verification together. Never replay a failed request.
         payload = encode(command)
-        setter = encode(write, False) if write is not None else None
         async with self.lock:
             if self.closed:
                 raise ConnectionError("Session closed")
+            command_to_send = write() if callable(write) else write
+            setter = (
+                encode(command_to_send, False) if command_to_send is not None else None
+            )
             try:
                 async with asyncio.timeout(self.timeout):
                     if setter:

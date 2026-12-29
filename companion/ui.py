@@ -11,8 +11,10 @@ from PySide6 import QtWidgets as W
 from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
 
 from .demo import Demo
+from .device_ui import DeviceTools
 from .editors import editor
 from .graphs import METRICS, Graphs
+from .management import recording_csv
 from .sensors import Sensors
 from .settings import GROUPS, NOTES, SETTINGS, SWITCH
 from .storage import publish
@@ -165,6 +167,8 @@ class Window(W.QMainWindow):
 
     def build_logs(self):
         layout = self.page("Device logs")
+        self.tools = DeviceTools(self, layout)
+        self.convert = W.QCheckBox("Convert measurements to CSV")
         self.refresh = button("List files", lambda: self.run(self.list_files))
         self.save = button("Download original…", lambda: self.run(self.download))
         row(
@@ -172,10 +176,16 @@ class Window(W.QMainWindow):
             W.QLabel("/log   •   Original device files"),
             None,
             self.refresh,
+            self.convert,
             self.save,
         )
         self.files = W.QListWidget()
         layout.addWidget(self.files)
+        self.files.currentItemChanged.connect(self.update_download)
+        self.convert.toggled.connect(
+            lambda: self.update_download(self.files.currentItem())
+        )
+        self.update_download(None)
         self.progress = W.QProgressBar()
         self.progress.setValue(0)
         layout.addWidget(self.progress)
@@ -257,6 +267,7 @@ class Window(W.QMainWindow):
             widget.setVisible(self.mode.currentIndex() == 1)
 
     def controls(self, online):
+        self.tools.controls(online)
         self.sensor_errors.clear()
         self.sensors.retry.setEnabled(False)
         self.sensors.show_readings({}, [])
@@ -341,6 +352,7 @@ class Window(W.QMainWindow):
             self.status.setText(identity)
             self.output.appendPlainText("Connected • " + identity)
             self.graphs.clear()
+            self.tools.connected()
             self.start = time.monotonic()
             self.message.setText(
                 "Current as reported by firmware • no zero or polarity correction"
@@ -513,6 +525,18 @@ class Window(W.QMainWindow):
             except OSError as exc:
                 self.message.setText(str(exc))
 
+    def update_download(self, item):
+        binary = item is not None and item.data(Qt.UserRole)[0] in (
+            "meas.bin",
+            "meas.old",
+        )
+        self.convert.setEnabled(binary)
+        self.save.setText(
+            "Download CSV…"
+            if binary and self.convert.isChecked()
+            else "Download original…"
+        )
+
     async def list_files(self):
         self.files.clear()
         self.save.setEnabled(False)
@@ -530,20 +554,35 @@ class Window(W.QMainWindow):
         if not item:
             return
         name, size = item.data(Qt.UserRole)
-        path = await self.destination(name)
+        if self.tools.busy:
+            raise ValueError("Wait for the device operation to finish.")
+        convert = self.convert.isEnabled() and self.convert.isChecked()
+        path = await self.destination(name + ".csv" if convert else name)
         if not path:
             return
 
         self.refresh.setEnabled(False)
         self.save.setEnabled(False)
+        self.tools.actions.setEnabled(False)
+        self.tools.info.setEnabled(False)
+        self.tools.sync.setEnabled(False)
+        self.pages.setEnabled(False)
+        self.read_settings.setEnabled(False)
         self.progress.setRange(0, 2 * size + 1)
         self.progress.setValue(0)
         try:
             data = await self.meter.download(name, size, self.progress.setValue)
+            if convert:
+                data = await asyncio.to_thread(recording_csv, data)
             publish(path, data)
             self.progress.setValue(self.progress.maximum())
-            self.message.setText(f"Saved {size:,} bytes to {path}")
+            self.message.setText(f"Saved {len(data):,} bytes to {path}")
         finally:
+            self.tools.actions.setEnabled(True)
+            self.tools.info.setEnabled(True)
+            self.tools.sync.setEnabled(True)
+            self.pages.setEnabled(True)
+            self.read_settings.setEnabled(True)
             self.refresh.setEnabled(True)
             self.save.setEnabled(True)
 
@@ -647,6 +686,8 @@ class Window(W.QMainWindow):
 
     async def confirm_change(self, key, value, requested):
         warning = ""
+        if key.startswith("DATA:LOG:"):
+            warning = "\nCIRC can overwrite meas.old. Event mirroring can overwrite events.old."
         if key == "SENS:VIB:RANG":
             warning = "\nThis clears the vibration FIFO and may reduce its threshold."
         if key == "SENS:MIC:STATE" and value == "1":
