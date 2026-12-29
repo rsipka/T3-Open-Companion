@@ -35,7 +35,7 @@ async def test_download():
     name, size = next(iter((await t3.files()).items()))
     seen = []
     assert await t3.download(name, size, seen.append) == demo.logs[name]
-    assert seen[0] == 96 and seen[-1] == size
+    assert seen[0] == 96 and seen[-1] == 2 * size
     with pytest.raises(ValueError):
         await t3.download(name, size - 1, seen.append)
 
@@ -43,7 +43,8 @@ async def test_download():
 async def test_short_chunk():
     demo = Demo()
     demo.logs = {"x": b"abc"}
-    demo.reply = lambda cmd: '0,32,"x,F,3"' if cmd.startswith("MMEM:CAT") else "1,1,41"
+    reply = demo.reply
+    demo.reply = lambda cmd: "1,1,41" if cmd.startswith("MMEM:DATA") else reply(cmd)
     with pytest.raises(ValueError):
         await T3(Session(demo)).download("x", 3, print)
 
@@ -94,3 +95,47 @@ async def test_invalid_setting_never_sent(key, bad):
     with pytest.raises(ValueError):
         await T3(Session(demo)).setting(key, bad)
     assert demo.settings == before
+
+
+@pytest.mark.parametrize(
+    "name,flag",
+    [
+        ("meas.bin", "ACTIVE"),
+        ("meas.old", "ACTIVE"),
+        ("events.csv", "EVENTS"),
+        ("events.old", "EVENTS"),
+    ],
+)
+async def test_active_writer_blocks_download(name, flag):
+    demo = Demo()
+    demo.logs = {name: b"x"}
+    reply = demo.reply
+    demo.reply = lambda cmd: reply(cmd).replace(flag + "=0", flag + "=1")
+    with pytest.raises(ValueError, match=flag):
+        await T3(Session(demo)).download(name, 1, print)
+
+
+@pytest.mark.parametrize("growth", [True, False])
+async def test_log_change_mid_transfer(growth):
+    demo = Demo()
+    name = "meas.old"
+    demo.logs = {name: b"A" * 384}
+
+    def rotate(n):
+        if n == 192:
+            # Replacement has the same first chunk and overall length.
+            demo.logs[name] = b"A" * 384 + b"B" if growth else b"A" * 96 + b"B" * 288
+
+    with pytest.raises(ValueError, match="EOF" if growth else "Recording changed"):
+        await T3(Session(demo)).download(name, 384, rotate)
+
+
+async def test_empty_file_still_requires_eof():
+    demo = Demo()
+    demo.logs = {"events.old": b""}
+    t3 = T3(Session(demo))
+    assert await t3.download("events.old", 0, print) == b""
+    reply = demo.reply
+    demo.reply = lambda cmd: "0,0," if cmd.startswith("MMEM:DATA") else reply(cmd)
+    with pytest.raises(ValueError, match="EOF"):
+        await t3.download("events.old", 0, print)

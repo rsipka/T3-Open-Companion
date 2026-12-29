@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import asyncio
 import csv
+import math
 import runpy
 import sys
 
@@ -126,7 +127,38 @@ def test_entry_point(monkeypatch, tmp_path):
             assert window.values["amps"].text() == "—"
             window.connect_button.click()
             await until(lambda: window.meter and window.graphs.history)
+            # Insert a single bad snapshot through the live polling loop.
+            window.rate.setCurrentIndex(0)
             sample = graphs.history[-1][1]
+            link = window.meter.session.link
+            original_reply = link.reply
+            readings = iter(
+                ["5,1,5,0,0,0,0,20", "", "5,3,15,0,0,0,0,20", "5,3,15,0,0,0,0,20"]
+            )
+            link.reply = lambda cmd: next(readings, original_reply(cmd))
+            await until(lambda: len(graphs.history) >= 5)
+            graphs.pause.click()
+            link.reply = original_reply
+            assert graphs.points[2][1] is None
+            graphs.traces[1].channel.setCurrentIndex(1)
+            for trace in graphs.traces:
+                assert math.isnan(trace.curve.getData()[1][2])
+                path = trace.curve.curve.getPath()
+                assert (
+                    sum(
+                        path.elementAt(i).isMoveTo() for i in range(path.elementCount())
+                    )
+                    == 2
+                )
+            graphs.master.setXRange(graphs.times[1], graphs.times[3], padding=0)
+            assert "Mean  2.000000" in graphs.traces[1].stats.text()
+            graphs.export.emit("csv")
+            await save_as("gap.csv")
+            await until(lambda: (tmp_path / "gap.csv").exists())
+            with (tmp_path / "gap.csv").open() as f:
+                assert [row["amps"] for row in csv.DictReader(f)] == ["1.0", "", "3.0"]
+            graphs.pause.click()
+            graphs.traces[1].channel.setCurrentIndex(6)
             graphs.history.clear()
             graphs.history.extend((t, sample._replace(amps=-t)) for t in range(31))
             graphs.traces[1].channel.setCurrentIndex(1)

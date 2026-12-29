@@ -1,5 +1,6 @@
 import asyncio
 import csv
+import io
 import sys
 import time
 from datetime import UTC, datetime
@@ -7,12 +8,13 @@ from pathlib import Path
 
 import qasync
 from PySide6 import QtWidgets as W
-from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer
+from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
 
 from .demo import Demo
 from .editors import editor
 from .graphs import METRICS, Graphs
 from .settings import GROUPS, NOTES, SETTINGS, SWITCH
+from .storage import publish
 from .t3 import T3, Sample
 from .transport import Nordic, Session, Tcp, discover
 
@@ -174,7 +176,7 @@ class Window(W.QMainWindow):
         layout.addWidget(self.progress)
         layout.addWidget(
             W.QLabel(
-                "For consistent downloads, use a closed log. Active files may grow or rotate."
+                "Only inactive logs can be saved. Each file is read twice to verify its contents."
             )
         )
 
@@ -373,6 +375,7 @@ class Window(W.QMainWindow):
             try:
                 sample = await self.meter.read()
             except ValueError as exc:
+                self.graphs.append(time.monotonic() - self.start, None)
                 errors += 1
                 for label in self.values.values():
                     label.setText("—")
@@ -413,18 +416,22 @@ class Window(W.QMainWindow):
         )
         if path:
             if image is not None:
-                target = QSaveFile(str(path))
-                if (
-                    not target.open(QIODevice.WriteOnly)
-                    or not image.save(target, "PNG")
-                    or not target.commit()
+                buffer = QBuffer()
+                if not buffer.open(QIODevice.WriteOnly) or not image.save(
+                    buffer, "PNG"
                 ):
-                    raise OSError("Could not save graph image")
+                    raise OSError("Could not encode graph image")
+                publish(path, bytes(buffer.data()))
             else:
-                with path.open("x", encoding="utf8", newline="") as stream:
-                    writer = csv.writer(stream)
-                    writer.writerow(["elapsed_s", *Sample._fields])
-                    writer.writerows((t, *sample) for t, sample in points)
+                stream = io.StringIO(newline="")
+                writer = csv.writer(stream)
+                writer.writerow(["elapsed_s", *Sample._fields])
+                empty = (None,) * len(Sample._fields)
+                writer.writerows(
+                    (t, *(sample if sample is not None else empty))
+                    for t, sample in points
+                )
+                publish(path, stream.getvalue().encode("utf8"))
             self.message.setText(f"Exported graph view to {path}")
 
     async def dialog(self, box):
@@ -507,22 +514,12 @@ class Window(W.QMainWindow):
 
         self.refresh.setEnabled(False)
         self.save.setEnabled(False)
-        self.progress.setRange(0, max(size, 1))
+        self.progress.setRange(0, 2 * size + 1)
         self.progress.setValue(0)
         try:
             data = await self.meter.download(name, size, self.progress.setValue)
-            if path.exists():
-                raise ValueError(
-                    "Destination appeared during download. Choose another filename."
-                )
-            target = QSaveFile(str(path))
-            if (
-                not target.open(QIODevice.WriteOnly)
-                or target.write(bytes(data)) != size
-                or not target.commit()
-            ):
-                raise OSError(target.errorString())
-            self.progress.setValue(max(size, 1))
+            publish(path, data)
+            self.progress.setValue(self.progress.maximum())
             self.message.setText(f"Saved {size:,} bytes to {path}")
         finally:
             self.refresh.setEnabled(True)

@@ -52,6 +52,8 @@ class Demo:
             return f"{v:.6f},{a:.6f},{w:.6f},{self.ah:.6f},{self.wh:.6f},2.1,2.1,{25 + math.sin(t / 5):.1f}"
         if cmd[:-1] in self.settings:
             return self.settings[cmd[:-1]] + (",0" if cmd == "DISP:ROT?" else "")
+        if cmd == "DATA:LOG:STAT?":
+            return "ACTIVE=0,INT_MS=1000,MODE=CIRC,RECS=0,BYTES=0,DROPS=0,EVENTS=0"
         if cmd.startswith("MMEM:CAT?"):
             return "4096,716800" + "".join(
                 f',"{k},F,{len(v)}"' for k, v in self.logs.items()

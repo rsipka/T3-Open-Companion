@@ -76,21 +76,61 @@ class T3:
     async def files(self):
         return catalog(await self.query('MMEM:CAT? "/log"'))
 
-    async def download(self, name, size, progress):
+    async def _check_stable(self, name, size):
+        # Rotation can replace .old even though the writer targets .bin or .csv.
+        status = await self.query("DATA:LOG:STAT?")
+        fields = {}
+        for part in status.split(","):
+            key, separator, value = part.partition("=")
+            if not separator or key in fields:
+                raise ValueError("Cannot verify device logger status.")
+            fields[key] = value
+        flags = {
+            "meas.bin": ("ACTIVE",),
+            "meas.old": ("ACTIVE",),
+            "events.csv": ("EVENTS",),
+            "events.old": ("EVENTS",),
+        }
+        for flag in flags.get(name, ("ACTIVE", "EVENTS")):
+            if fields.get(flag) != "0":
+                raise ValueError(
+                    f"Cannot confirm {name} is stable. Check the meter's {flag} flag."
+                )
         if (await self.files()).get(name) != size:
             raise ValueError("File changed. Refresh the list.")
-        data = bytearray()
-        while len(data) < size:
-            count = min(96, size - len(data))
-            reply = await self.query(
-                f'MMEM:DATA:HEX? "/log/{name}",{len(data)},{count}'
+
+    async def _chunk(self, name, offset, size):
+        count = min(96, size - offset)
+        # Even an empty file needs a real EOF response. Zero-length requests are invalid.
+        reply = await self.query(
+            f'MMEM:DATA:HEX? "/log/{name}",{offset},{max(1, count)}'
+        )
+        n, eof, raw = reply.split(",")
+        if (
+            n != str(count)
+            or len(raw) != 2 * count
+            or not re.fullmatch("[0-9A-Fa-f]*", raw)
+        ):
+            raise ValueError("Incomplete log chunk")
+        if eof != str(int(offset + count == size)):
+            raise ValueError(
+                "Unexpected EOF flag. Log grew or rotated during transfer."
             )
-            n, eof, raw = reply.split(",")
-            chunk = bytes.fromhex(raw)
-            if int(n) != count or len(chunk) != count or eof not in ("0", "1"):
-                raise ValueError("Incomplete log chunk")
-            data.extend(chunk)
-            if eof == "1" and len(data) != size:
-                raise ValueError("File rotated during transfer")
+        return bytes.fromhex(raw)
+
+    async def download(self, name, size, progress):
+        await self._check_stable(name, size)
+        data = bytearray()
+        offsets = range(0, max(1, size), 96)
+        for offset in offsets:
+            data.extend(await self._chunk(name, offset, size))
             progress(len(data))
+        # SCPI provides neither a generation number nor an open file handle.
+        # Compare the entire recording, including changes away from its ends.
+        await self._check_stable(name, size)
+        for offset in reversed(offsets):
+            if await self._chunk(name, offset, size) != data[offset : offset + 96]:
+                raise ValueError("Recording changed during download. Refresh the list.")
+            progress(2 * size - offset)
+        await self._check_stable(name, size)
         return data

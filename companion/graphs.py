@@ -88,7 +88,9 @@ class Trace(W.QWidget):
             self.channel.setStyleSheet(f"color:{color};padding:3px 8px")
             self.cursor.setStyleSheet(f"color:{color}")
             self.chart.getAxis("left").setTextPen(color)
-        self.values = np.array([getattr(s, key) for _, s in points], dtype=float)
+        self.values = np.array(
+            [np.nan if s is None else getattr(s, key) for _, s in points], dtype=float
+        )
         self.curve.setData(
             times,
             self.values,
