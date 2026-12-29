@@ -51,6 +51,66 @@ def test_entry_point(monkeypatch, tmp_path):
             ).click()
             await asyncio.sleep(0.05)
             assert window.meter.session.link.settings["SENS:MIC:STATE"] == "0"
+            # A local button on the meter changes state after the group read.
+            device = window.meter.session.link
+            mic.setCurrentIndex(0)
+            device.settings["SENS:MIC:STATE"] = "1"
+            enable.click()
+            await until(
+                lambda: (
+                    ui.W.QApplication.activeModalWidget()
+                    or window.message.text().startswith("No change")
+                )
+            )
+            dialog = ui.W.QApplication.activeModalWidget()
+            assert dialog and "1 · On → 0 · Off" in dialog.text()
+            assert device.settings["SENS:MIC:STATE"] == "1"
+            dialog.button(ui.W.QMessageBox.Yes).click()
+            await until(lambda: window.message.text() == "Verified SENS:MIC:STATE 0")
+            assert device.settings["SENS:MIC:STATE"] == "0"
+
+            # A matching live value should skip the write, even if the cache differs.
+            device.settings["SENS:MIC:STATE"] = "1"
+            mic.setCurrentIndex(1)
+            enable.click()
+            await until(
+                lambda: window.message.text().startswith("Meter already reports")
+            )
+            assert window.loaded["SENS:MIC:STATE"] == "1"
+            assert not ui.W.QApplication.activeModalWidget()
+
+            # An increased range makes 3000 mg valid. Reverting the range
+            # during confirmation must prevent the now invalid write.
+            window.group.setCurrentText("Vibration")
+            await window.load_settings()
+            device.settings["SENS:VIB:RANG"] = "4"
+            threshold, apply_threshold = window.options["SENS:VIB:THR"]
+            threshold.setValue(3000)
+            apply_threshold.click()
+            await until(lambda: ui.W.QApplication.activeModalWidget())
+            assert window.loaded["SENS:VIB:RANG"] == "4"
+            device.settings["SENS:VIB:RANG"] = "2"
+            ui.W.QApplication.activeModalWidget().button(ui.W.QMessageBox.Yes).click()
+            await until(lambda: window.message.text().startswith("Threshold exceeds"))
+            assert device.settings["SENS:VIB:THR"] == "80"
+            assert threshold.currentText() == "3000"
+
+            window.group.setCurrentText("Sound zones")
+            await window.load_settings()
+            low, high = "SENS:MIC:LIM:LOW", "SENS:MIC:LIM:HIGH"
+            device.settings[high] = "50"
+            window.options[low][0].setValue(55)
+            window.options[low][1].click()
+            await until(lambda: window.message.text().startswith("Low boundary"))
+            assert window.loaded[high] == "50"
+            device.settings[low] = "48"
+            window.options[high][0].setValue(45)
+            window.options[high][1].click()
+            await until(lambda: window.message.text().startswith("High boundary"))
+            assert window.loaded[low] == "48"
+            assert window.options[low][0].currentText() == "55"
+            assert (device.settings[low], device.settings[high]) == ("48", "50")
+
             window.group.setCurrentText("Meter")
             times, apply_times = window.options["SENS:AVER:CTIM"]
             times.fields[0].setCurrentText("332")

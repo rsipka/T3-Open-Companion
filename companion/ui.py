@@ -525,17 +525,51 @@ class Window(W.QMainWindow):
             self.refresh.setEnabled(True)
             self.save.setEnabled(True)
 
-    def display_setting(self, key, value):
+    def update_readback(self, key, value):
+        # Refresh the actual state without changing a pending edit.
         self.loaded[key] = value
+        if SETTINGS[key].choices == SWITCH:
+            value = self.options[key][0].itemText(int(value))
+        self.readbacks[key].setText(value)
+
+    def display_setting(self, key, value):
+        self.update_readback(key, value)
         select, apply = self.options[key]
         if SETTINGS[key].choices == SWITCH:
             select.setCurrentIndex(int(value))
-            value = select.currentText()
         else:
             select.setCurrentText(value)
-        self.readbacks[key].setText(value)
         select.setEnabled(True)
         apply.setEnabled(True)
+
+    async def read_for_apply(self, key):
+        try:
+            current = await self.meter.setting(key)
+        except ValueError:
+            self.loaded.pop(key, None)
+            self.readbacks[key].setText("Unavailable")
+            raise
+        self.update_readback(key, current)
+        return current
+
+    async def check_change(self, key, value):
+        current = await self.read_for_apply(key)
+        if current == value:
+            self.message.setText(f"Meter already reports {key} {value}. No write sent.")
+            return False
+        if key == "SENS:VIB:THR":
+            scale = await self.read_for_apply("SENS:VIB:RANG")
+            if int(value) > 1000 * int(scale):
+                raise ValueError("Threshold exceeds the current vibration range.")
+        elif key == "SENS:MIC:LIM:LOW":
+            high = await self.read_for_apply("SENS:MIC:LIM:HIGH")
+            if int(value) >= int(high):
+                raise ValueError("Low boundary must be below high.")
+        elif key == "SENS:MIC:LIM:HIGH":
+            low = await self.read_for_apply("SENS:MIC:LIM:LOW")
+            if int(value) <= int(low):
+                raise ValueError("High boundary must be above low.")
+        return True
 
     async def load_settings(self):
         group = self.group.currentText()
@@ -571,21 +605,25 @@ class Window(W.QMainWindow):
             if spec.choices == SWITCH
             else select.currentText()
         )
-        if value == self.loaded.get(key):
-            self.message.setText("No change from the last reading.")
-            return
-        if key == "SENS:VIB:THR" and int(value) > 1000 * int(
-            self.loaded.get("SENS:VIB:RANG", "16")
-        ):
-            raise ValueError("Threshold exceeds the current vibration range.")
-        if key == "SENS:MIC:LIM:LOW" and int(value) >= int(
-            self.loaded.get("SENS:MIC:LIM:HIGH", "105")
-        ):
-            raise ValueError("Low boundary must be below high.")
-        if key == "SENS:MIC:LIM:HIGH" and int(value) <= int(
-            self.loaded.get("SENS:MIC:LIM:LOW", "0")
-        ):
-            raise ValueError("High boundary must be above low.")
+        requested = select.currentText()
+        self.pages.setEnabled(False)
+        self.read_settings.setEnabled(False)
+        self.group.setEnabled(False)
+        try:
+            if not await self.check_change(key, value):
+                return
+            if not await self.confirm_change(key, value, requested):
+                return
+            # The operator may have changed the instrument during confirmation.
+            if not await self.check_change(key, value):
+                return
+            await self.write_setting(key, value)
+        finally:
+            self.pages.setEnabled(True)
+            self.read_settings.setEnabled(True)
+            self.group.setEnabled(True)
+
+    async def confirm_change(self, key, value, requested):
         warning = ""
         if key == "SENS:VIB:RANG":
             warning = "\nThis clears the vibration FIFO and may reduce its threshold."
@@ -594,16 +632,14 @@ class Window(W.QMainWindow):
         box = W.QMessageBox(
             W.QMessageBox.Question,
             "Change instrument setting",
-            f"{spec.label}   {self.readbacks[key].text()} → {select.currentText()}\nSend {key} {value} to {self.status.text()}?{warning}",
+            f"{SETTINGS[key].label}   {self.readbacks[key].text()} → {requested}\nSend {key} {value} to {self.status.text()}?{warning}",
             W.QMessageBox.Yes | W.QMessageBox.Cancel,
             self,
         )
         box.setDefaultButton(W.QMessageBox.Cancel)
-        if await self.dialog(box) != W.QMessageBox.Yes:
-            return
-        self.pages.setEnabled(False)
-        self.read_settings.setEnabled(False)
-        self.group.setEnabled(False)
+        return await self.dialog(box) == W.QMessageBox.Yes
+
+    async def write_setting(self, key, value):
         try:
             self.display_setting(key, await self.meter.setting(key, value))
             if key == "SENS:VIB:RANG":
@@ -616,13 +652,10 @@ class Window(W.QMainWindow):
                 "Readback failed. Read the group again before editing."
             )
             for item in GROUPS[self.group.currentText()]:
+                self.loaded.pop(item, None)
                 self.readbacks[item].setText("—")
                 for widget in self.options[item]:
                     widget.setEnabled(False)
-        finally:
-            self.pages.setEnabled(True)
-            self.read_settings.setEnabled(True)
-            self.group.setEnabled(True)
 
     async def ask(self):
         cmd = self.command.text().strip()
