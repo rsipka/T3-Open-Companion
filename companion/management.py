@@ -2,6 +2,7 @@
 
 import csv
 import io
+import os
 import re
 import struct
 import time
@@ -183,8 +184,17 @@ class Backup(NamedTuple):
     path: Path
     files: dict[str, bytes]
     status: Logger
+    published: os.stat_result
 
     def verify(self):
+        current = self.path.stat()
+        if (
+            not os.path.samestat(self.published, current)
+            or current.st_ctime_ns != self.published.st_ctime_ns
+            or current.st_mtime_ns != self.published.st_mtime_ns
+            or self.path.is_symlink()
+        ):
+            raise ValueError("The published backup was replaced. Erase cancelled.")
         with zipfile.ZipFile(self.path) as archive:
             if archive.namelist() != list(self.files) or any(
                 archive.read(name) != data for name, data in self.files.items()
@@ -230,8 +240,14 @@ async def backup_logs(meter, path, progress):
     with zipfile.ZipFile(output, "w") as archive:
         for name, raw in data.items():
             archive.writestr(name, raw)
-    publish(path, output.getvalue())
-    backup = Backup(path, data, status)
+    try:
+        publish(path, output.getvalue(), durable=True)
+    except OSError as exc:
+        raise OSError(
+            f"Cannot confirm durable backup storage. Erase cancelled. "
+            f"A ZIP may remain at {path}. {exc}"
+        ) from exc
+    backup = Backup(path, data, status, path.stat())
     backup.verify()
     return backup
 

@@ -136,3 +136,45 @@ async def test_changed_after_backup(tmp_path, change):
     assert all(
         call.args[0] != b"DATA:LOG:CLEAR\n" for call in link.send.await_args_list
     )
+
+
+async def test_publication_flush_failure_prevents_clear(tmp_path, monkeypatch):
+    import os
+
+    from companion import storage
+    from companion.demo import Demo
+    from companion.t3 import T3
+    from companion.transport import Session
+
+    path = tmp_path / "logs.zip"
+    link = Demo()
+    link.logs = {"events.csv": b"retained"}
+    link.send = AsyncMock(wraps=link.send)
+    meter = T3(Session(link))
+    sync = os.fsync
+
+    def fail_directory(fd):
+        if os.path.samestat(os.fstat(fd), tmp_path.stat()):
+            assert path.is_file()
+            raise OSError("flush failed")
+        sync(fd)
+
+    if os.name == "nt":
+
+        def fail_move(*args):
+            raise OSError("flush failed")
+
+        monkeypatch.setattr(storage, "_windows_move", fail_move)
+    else:
+        monkeypatch.setattr(os, "fsync", fail_directory)
+
+    def progress(done, total):
+        pass
+
+    with pytest.raises(OSError, match="Erase cancelled.*flush failed"):
+        backup = await api.backup_logs(meter, path, progress)
+        await api.clear_logs(meter, backup, progress)
+    assert link.logs == {"events.csv": b"retained"}
+    assert all(
+        call.args[0] != b"DATA:LOG:CLEAR\n" for call in link.send.await_args_list
+    )
