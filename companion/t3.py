@@ -8,6 +8,19 @@ from typing import NamedTuple
 SETTINGS = {
     "DISP:HOME": ("HERO", "MINMAX"),
     "DISP:ROT": ("AUTO", "0", "90", "180", "270"),
+    "SENS:AVER:COUN": ("1", "4", "16", "64", "128"),
+    "SENS:SAMP:RATE": (
+        "10",
+        "20",
+        "25",
+        "50",
+        "100",
+        "125",
+        "200",
+        "250",
+        "333",
+        "500",
+    ),
 }
 
 

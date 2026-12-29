@@ -1,0 +1,274 @@
+"""Linked elapsed-time traces. Freezing the view never stops acquisition."""
+
+from bisect import bisect_left, bisect_right
+from collections import deque
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6 import QtWidgets as W
+from PySide6.QtCore import Signal
+
+METRICS = {
+    "volts": ("Voltage", "V", "#6ae2cb", 6),
+    "amps": ("Current", "A", "#81bcff", 6),
+    "watts": ("Power", "W", "#ffc67a", 6),
+    "watt_hours": ("Energy", "Wh", "#cbb4ff", 6),
+    "ohms": ("Resistance", "Ω", "#ff9c95", 4),
+    "celsius": ("Temperature", "°C", "#e3eaf3", 1),
+}
+CHANNELS = {
+    **METRICS,
+    "amp_hours": ("Charge", "Ah", "#d4eb81", 6),
+    "dp_volts": ("USB D+", "V", "#ff97ce", 4),
+    "dm_volts": ("USB D−", "V", "#7ee4ff", 4),
+}
+WINDOWS = {
+    "10 s": 10,
+    "30 s": 30,
+    "1 min": 60,
+    "5 min": 300,
+    "15 min": 900,
+    "1 hour": 3600,
+    "All": None,
+}
+
+
+def bounds(values, zero):
+    low, high = values.min(), values.max()
+    if zero:
+        low, high = min(low, 0), max(high, 0)
+    pad = (high - low) * 0.08 or max(abs(low) * 0.01, 0.001)
+    return low - pad, high + pad
+
+
+class Trace(W.QWidget):
+    def __init__(self, index):
+        super().__init__()
+        layout = W.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        header = W.QHBoxLayout()
+        layout.addLayout(header)
+        self.key = None
+        self.channel = W.QComboBox()
+        for key, (title, unit, *_) in CHANNELS.items():
+            self.channel.addItem(f"{title}  ·  {unit}", key)
+        self.channel.setCurrentIndex(index)
+        header.addWidget(self.channel)
+        self.cursor = W.QLabel()
+        self.cursor.setMinimumWidth(222)
+        header.addSpacing(10)
+        header.addWidget(self.cursor)
+        header.addStretch()
+        self.stats = W.QLabel()
+        header.addWidget(self.stats)
+        self.chart = pg.PlotWidget(background="#101820")
+        self.chart.setMinimumHeight(98)
+        self.chart.setMenuEnabled(False)
+        self.chart.hideButtons()
+        self.chart.getAxis("left").setWidth(88)
+        self.chart.getAxis("left").enableAutoSIPrefix(False)
+        self.chart.getAxis("bottom").enableAutoSIPrefix(False)
+        if index:
+            self.chart.setLabel("bottom", "Elapsed", units="s")
+        else:
+            self.chart.hideAxis("bottom")
+        self.view = self.chart.getViewBox()
+        self.view.disableAutoRange()
+        self.curve = self.chart.plot()
+        self.marker = pg.InfiniteLine(angle=90, movable=False, pen="#afbcc9")
+        self.chart.addItem(self.marker, ignoreBounds=True)
+        self.marker.hide()
+        layout.addWidget(self.chart, 1)
+
+    def update_data(self, times, points):
+        key = self.channel.currentData()
+        _, self.unit, color, self.digits = CHANNELS[key]
+        if self.key != key:
+            self.key = key
+            self.channel.setStyleSheet(f"color:{color};padding:3px 8px")
+            self.cursor.setStyleSheet(f"color:{color}")
+            self.chart.getAxis("left").setTextPen(color)
+        self.values = np.array([getattr(s, key) for _, s in points], dtype=float)
+        self.curve.setData(
+            times,
+            self.values,
+            pen=pg.mkPen(color, width=2),
+            connect="finite",
+            symbol="o" if len(times) == 1 else None,
+            symbolSize=5,
+            symbolBrush=color,
+        )
+        self.inspect(None, None)
+
+    def summarize(self, visible, scale, zero):
+        values = self.values[visible]
+        values = values[np.isfinite(values)]
+        if not len(values):
+            self.stats.setText("No valid samples")
+            return
+        self.stats.setText(
+            "     ".join(
+                f"{label}  {value:.{self.digits}f}"
+                for label, value in (
+                    ("Min", values.min()),
+                    ("Mean", values.mean()),
+                    ("Max", values.max()),
+                )
+            )
+        )
+        if scale:
+            self.view.setYRange(*bounds(values, zero), padding=0)
+
+    def inspect(self, index, t):
+        self.marker.setVisible(index is not None)
+        if index is None:
+            self.cursor.clear()
+            return
+        self.marker.setPos(t)
+        value = self.values[index]
+        text = f"{value:.{self.digits}f} {self.unit}" if np.isfinite(value) else "—"
+        self.cursor.setText(f"{t:.2f} s   /   {text}")
+
+
+class Graphs(W.QWidget):
+    export = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.history = deque(maxlen=14400)
+        self.points = []
+        self.times = []
+        layout = W.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        toolbar = W.QHBoxLayout()
+        layout.addLayout(toolbar)
+        self.window = W.QComboBox()
+        self.window.addItems(WINDOWS)
+        self.window.setCurrentText("1 min")
+        self.pause = W.QPushButton("Freeze")
+        self.pause.setCheckable(True)
+        self.pause.setMinimumWidth(105)
+        self.expand = W.QCheckBox("Hide cards")
+        self.pause.setToolTip(
+            "Hold the graph while readings and CSV recording continue"
+        )
+        self.fit = W.QPushButton("Fit")
+        self.grid = W.QCheckBox("Grid")
+        self.grid.setChecked(True)
+        self.zero = W.QCheckBox("Include zero")
+        self.zero.setToolTip(
+            "Include 0 in each vertical range. Measurements are unchanged."
+        )
+        for widget in (
+            W.QLabel("Window"),
+            self.window,
+            self.pause,
+            self.fit,
+            self.grid,
+            self.zero,
+            self.expand,
+        ):
+            toolbar.addWidget(widget)
+        toolbar.addStretch()
+        self.save = W.QPushButton("Export…")
+        menu = W.QMenu(self.save)
+        for label, kind in [
+            ("Graph image (.png)", "png"),
+            ("Visible samples (.csv)", "csv"),
+        ]:
+            menu.addAction(label, lambda checked=False, k=kind: self.export.emit(k))
+        self.save.setMenu(menu)
+        toolbar.addWidget(self.save)
+        self.panel = W.QWidget()
+        layout.addWidget(self.panel, 1)
+        stack = W.QVBoxLayout(self.panel)
+        stack.setContentsMargins(0, 0, 0, 0)
+        self.traces = [Trace(i) for i in range(2)]
+        for trace in self.traces:
+            stack.addWidget(trace, 1)
+            trace.chart.scene().sigMouseMoved.connect(
+                lambda pos, tr=trace: self.hover(tr, pos)
+            )
+            trace.view.sigRangeChangedManually.connect(self.hold)
+            trace.channel.currentIndexChanged.connect(self.render)
+        self.master = self.traces[0].view
+        self.traces[1].view.setXLink(self.master)
+        self.master.setXLink(self.traces[1].view)
+        self.master.sigXRangeChanged.connect(self.update_stats)
+        self.pause.toggled.connect(self.freeze)
+        self.window.currentIndexChanged.connect(self.reset_range)
+        self.fit.clicked.connect(self.reset_range)
+        self.zero.toggled.connect(lambda: self.update_stats(scale=True))
+        self.grid.toggled.connect(self.toggle_grid)
+        self.toggle_grid(True)
+        self.render()
+
+    def toggle_grid(self, enabled):
+        for trace in self.traces:
+            trace.chart.showGrid(x=enabled, y=enabled, alpha=0.2)
+
+    def clear(self):
+        self.history.clear()
+        self.pause.setChecked(False)
+        self.render()
+
+    def append(self, t, sample):
+        self.history.append((t, sample))
+        if not self.pause.isChecked():
+            self.render()
+
+    def hold(self):
+        self.pause.setChecked(True)
+
+    def freeze(self, paused):
+        self.pause.setText("Resume" if paused else "Freeze")
+        if not paused:
+            self.render()
+
+    def render(self):
+        live = not self.pause.isChecked()
+        if live:
+            self.points = list(self.history)
+            self.times = [t for t, _ in self.points]
+        self.save.setEnabled(bool(self.points))
+        self.pause.setEnabled(bool(self.points))
+        for trace in self.traces:
+            trace.update_data(self.times, self.points)
+        if live:
+            self.reset_range()
+        else:
+            self.update_stats(scale=True)
+        for trace in self.traces:
+            if trace.chart.underMouse():
+                pos = trace.chart.viewport().mapFromGlobal(trace.chart.cursor().pos())
+                self.hover(trace, trace.chart.mapToScene(pos))
+
+    def reset_range(self):
+        if self.times:
+            end = self.times[-1]
+            span = WINDOWS[self.window.currentText()]
+            start = max(self.times[0], end - span) if span else self.times[0]
+            self.master.setXRange(start, max(start + 1, end), padding=0)
+        self.update_stats(scale=True)
+
+    def visible(self):
+        low, high = self.master.viewRange()[0]
+        return slice(bisect_left(self.times, low), bisect_right(self.times, high))
+
+    def update_stats(self, *_, scale=False):
+        visible = self.visible()
+        for trace in self.traces:
+            trace.summarize(visible, scale, self.zero.isChecked())
+
+    def hover(self, trace, pos):
+        if not self.times:
+            return
+        x = trace.view.mapSceneToView(pos).x()
+        idx = bisect_left(self.times, x)
+        if idx == len(self.times) or (
+            idx and x - self.times[idx - 1] < self.times[idx] - x
+        ):
+            idx -= 1
+        for item in self.traces:
+            item.inspect(idx, self.times[idx])

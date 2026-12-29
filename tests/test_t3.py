@@ -46,3 +46,16 @@ async def test_short_chunk():
     demo.reply = lambda cmd: '0,32,"x,F,3"' if cmd.startswith("MMEM:CAT") else "1,1,41"
     with pytest.raises(ValueError):
         await T3(Session(demo)).download("x", 3, print)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("SENS:AVER:COUN", "16"), ("SENS:SAMP:RATE", "50")]
+)
+async def test_sampling_options(key, value):
+    demo = Demo()
+    profile = T3(Session(demo))
+    assert await profile.setting(key) != value
+    assert await profile.setting(key, value) == value
+    with pytest.raises(ValueError):
+        await profile.setting(key, "9999")
+    assert demo.settings[key] == value

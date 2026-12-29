@@ -2,27 +2,17 @@ import asyncio
 import csv
 import sys
 import time
-from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 
-import pyqtgraph as pg
 import qasync
 from PySide6 import QtWidgets as W
 from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer
 
 from .demo import Demo
+from .graphs import METRICS, Graphs
 from .t3 import SETTINGS, T3, Sample
 from .transport import Nordic, Session, Tcp, discover
-
-METRICS = {
-    "volts": ("Voltage", "V", "#6ae2cb", 6),
-    "amps": ("Current", "A", "#81bcff", 6),
-    "watts": ("Power", "W", "#ffc67a", 6),
-    "watt_hours": ("Energy", "Wh", "#cbb4ff", 6),
-    "ohms": ("Resistance", "Ω", "#ff9c95", 4),
-    "celsius": ("Temperature", "°C", "#e3eaf3", 1),
-}
 
 
 def row(parent, *items):
@@ -51,19 +41,19 @@ class Window(W.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("ATORCH  /  T3 Companion")
-        self.resize(1060, 730)
+        self.resize(1100, 740)
         self.jobs = set()
         self.meter = None
         self.recording = None
         self.closing = False
         self.disconnecting = False
         self.done = asyncio.Event()
-        self.history = deque(maxlen=600)
+
         root = W.QWidget()
         self.setCentralWidget(root)
         layout = W.QVBoxLayout(root)
         layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(14)
+        layout.setSpacing(8)
         title = W.QLabel("T3  /  Companion")
         title.setStyleSheet("font-size:21px;font-weight:700")
         self.status = W.QLabel("Disconnected")
@@ -126,56 +116,43 @@ class Window(W.QMainWindow):
         self.tabs.addTab(widget, name)
         layout = W.QVBoxLayout(widget)
         layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setSpacing(7)
         return layout
 
     def build_dashboard(self):
         layout = self.page("Live")
-        grid = W.QGridLayout()
-        layout.addLayout(grid)
+        cards = W.QWidget()
+        grid = W.QHBoxLayout(cards)
+        grid.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(cards)
         self.values = {}
-        for i, (key, (name, unit, color, _)) in enumerate(METRICS.items()):
+        for key, (name, unit, color, _) in METRICS.items():
             card = W.QFrame()
             card.setStyleSheet("background:#192632;border-radius:6px")
             box = W.QVBoxLayout(card)
             box.addWidget(W.QLabel(f"{name}   /   {unit}"))
             label = W.QLabel("—")
-            label.setStyleSheet(f"font-size:25px;font-weight:600;color:{color}")
+            label.setStyleSheet(f"font-size:20px;font-weight:600;color:{color}")
             box.addWidget(label)
             self.values[key] = label
-            grid.addWidget(card, i // 3, i % 3)
-            grid.setColumnStretch(i % 3, 1)
-        self.channels = []
-        self.charts = []
-        self.curves = []
-        self.rate = combo(["250 ms", "500 ms", "1000 ms", "2000 ms"])
-        self.rate.setCurrentIndex(1)
+            grid.addWidget(card, 1)
+        self.rate = combo(
+            ["100 ms", "250 ms", "500 ms", "1000 ms", "2000 ms", "5000 ms"]
+        )
+        self.rate.setCurrentIndex(2)
         self.record = button("Record CSV…", self.toggle_record)
-        for i in range(2):
-            channel = combo([m[0] for m in METRICS.values()])
-            channel.setCurrentIndex(i)
-            channel.currentIndexChanged.connect(self.redraw)
-            self.channels.append(channel)
+        self.graphs = Graphs()
+        self.graphs.expand.toggled.connect(cards.setHidden)
+        self.graphs.export.connect(lambda kind: self.run(self.export_graph, kind))
+        layout.addWidget(self.graphs, 1)
         row(
             layout,
-            W.QLabel("Traces"),
-            *self.channels,
+            W.QLabel("Wheel to zoom   ·   Drag to pan   ·   Hover to inspect"),
             None,
             W.QLabel("Poll delay"),
             self.rate,
             self.record,
         )
-        for i in range(2):
-            chart = pg.PlotWidget(background="#101820")
-            chart.showGrid(x=True, y=True, alpha=0.18)
-            chart.setMenuEnabled(False)
-            chart.setMinimumHeight(105)
-            self.charts.append(chart)
-            self.curves.append(chart.plot())
-            layout.addWidget(chart, 1)
-        self.charts[1].setLabel("bottom", "Elapsed", units="s")
-        self.charts[1].setXLink(self.charts[0])
-        self.redraw()
 
     def build_logs(self):
         layout = self.page("Device logs")
@@ -200,7 +177,7 @@ class Window(W.QMainWindow):
         )
 
     def build_settings(self):
-        layout = self.page("Display")
+        layout = self.page("Instrument")
         layout.addWidget(
             W.QLabel(
                 "Read the instrument first. Each change requires confirmation and is checked by readback."
@@ -211,11 +188,24 @@ class Window(W.QMainWindow):
         )
         row(layout, self.read_settings, None)
         self.options = {}
-        for key, name in zip(SETTINGS, ["Home layout", "Rotation"]):
+        for key, name in zip(
+            SETTINGS,
+            [
+                "Home layout",
+                "Rotation",
+                "INA226 averaging  ·  samples",
+                "Meter sample rate  ·  Hz",
+            ],
+        ):
             select = combo(SETTINGS[key])
             apply = button("Apply…", lambda k=key: self.run(self.apply_setting, k))
             self.options[key] = (select, apply)
             row(layout, W.QLabel(name), None, select, apply)
+        layout.addWidget(
+            W.QLabel(
+                "The meter sample rate is separate from the PC poll delay. High rates may require less averaging or shorter conversion times."
+            )
+        )
         layout.addStretch()
 
     def build_console(self):
@@ -318,8 +308,7 @@ class Window(W.QMainWindow):
                 identity = await meter.identify()
             self.status.setText(identity)
             self.output.appendPlainText("Connected • " + identity)
-            self.history.clear()
-            self.redraw()
+            self.graphs.clear()
             self.start = time.monotonic()
             self.message.setText(
                 "Current as reported by firmware • no zero or polarity correction"
@@ -377,11 +366,10 @@ class Window(W.QMainWindow):
             await asyncio.sleep(int(self.rate.currentText().split()[0]) / 1000)
 
     def show_sample(self, sample):
-        self.history.append((time.monotonic() - self.start, sample))
+        self.graphs.append(time.monotonic() - self.start, sample)
         for key, label in self.values.items():
             value = getattr(sample, key)
             label.setText("—" if value is None else f"{value:.{METRICS[key][3]}f}")
-        self.redraw()
         if self.recording:
             try:
                 self.writer.writerow([datetime.now(UTC).isoformat(), *sample])
@@ -392,18 +380,30 @@ class Window(W.QMainWindow):
                 self.message.setText(str(exc))
                 self.stop_record()
 
-    def redraw(self):
-        for channel, chart, curve in zip(self.channels, self.charts, self.curves):
-            key = list(METRICS)[channel.currentIndex()]
-            name, unit, color, _ = METRICS[key]
-            chart.setLabel("left", name, units=unit, color=color)
-            y = [getattr(sample, key) for _, sample in self.history]
-            curve.setData(
-                [t for t, _ in self.history],
-                [float("nan") if v is None else v for v in y],
-                pen=pg.mkPen(color, width=2),
-                connect="finite",
-            )
+    async def export_graph(self, kind):
+        # Capture before opening the dialog while acquisition continues.
+        points = self.graphs.points[self.graphs.visible()]
+        if not points:
+            raise ValueError("No samples in this time range.")
+        image = self.graphs.panel.grab() if kind == "png" else None
+        path = await self.destination(
+            datetime.now().strftime("T3-view-%Y%m%d-%H%M%S.") + kind
+        )
+        if path:
+            if image is not None:
+                target = QSaveFile(str(path))
+                if (
+                    not target.open(QIODevice.WriteOnly)
+                    or not image.save(target, "PNG")
+                    or not target.commit()
+                ):
+                    raise OSError("Could not save graph image")
+            else:
+                with path.open("x", encoding="utf8", newline="") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(["elapsed_s", *Sample._fields])
+                    writer.writerows((t, *sample) for t, sample in points)
+            self.message.setText(f"Exported graph view to {path}")
 
     async def dialog(self, box):
         # A nested Qt exec() would re-enter asyncio while BLE is active.
@@ -511,13 +511,13 @@ class Window(W.QMainWindow):
             select.setCurrentText(await self.meter.setting(key))
             select.setEnabled(True)
             apply.setEnabled(True)
-        self.message.setText("Display settings loaded")
+        self.message.setText("Instrument settings loaded")
 
     async def apply_setting(self, key):
         value = self.options[key][0].currentText()
         box = W.QMessageBox(
             W.QMessageBox.Question,
-            "Change display",
+            "Change instrument setting",
             f"Send {key} {value} to {self.status.text()}?",
             W.QMessageBox.Yes | W.QMessageBox.Cancel,
             self,

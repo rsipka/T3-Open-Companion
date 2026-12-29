@@ -22,13 +22,13 @@ def test_entry_point(monkeypatch, tmp_path):
 
     async def exercise(window):
         try:
-            await until(lambda: window.history)
+            await until(lambda: window.graphs.history)
             assert window.values["amps"].text().startswith("-")
-            assert window.curves[0].getData()[0].size
+            assert window.graphs.traces[0].curve.getData()[0].size
             window.send.click()
             await until(lambda: "> *IDN?" in window.output.toPlainText())
             window.read_settings.click()
-            await until(lambda: window.options["DISP:ROT"][1].isEnabled())
+            await until(lambda: window.options["SENS:SAMP:RATE"][1].isEnabled())
             select, apply = window.options["DISP:HOME"]
             select.setCurrentText("MINMAX")
             assert window.meter.session.link.settings["DISP:HOME"] == "HERO"
@@ -52,7 +52,32 @@ def test_entry_point(monkeypatch, tmp_path):
             window.record.click()
             await save_as("live.csv")
             await until(lambda: window.recording and window.rows)
+            graphs = window.graphs
+            graphs.pause.click()
+            held = graphs.times.copy()
+            await until(lambda: window.rows >= 2)
+            assert held == graphs.times and len(graphs.history) > len(held)
             window.record.click()
+            graphs.traces[1].channel.setCurrentIndex(6)
+            assert graphs.traces[1].values[-1] == graphs.points[-1][1].amp_hours
+            graphs.zero.click()
+            assert graphs.master.viewRange()[1][0] < 0
+            graphs.grid.click()
+            graphs.window.setCurrentText("10 s")
+            graphs.fit.click()
+            for kind in ("png", "csv"):
+                graphs.save.menu().actions()[0 if kind == "png" else 1].trigger()
+                await save_as("view." + kind)
+                await until(lambda k=kind: (tmp_path / ("view." + k)).exists())
+            assert (tmp_path / "view.png").read_bytes().startswith(b"\x89PNG")
+            with (tmp_path / "view.csv").open() as f:
+                assert len(list(csv.DictReader(f))) == len(held)
+            graphs.traces[1].view.setXRange(20, 30, padding=0)
+            assert graphs.master.viewRange()[0] == [20, 30]
+            assert not graphs.points[graphs.visible()]
+            graphs.fit.click()
+            graphs.pause.click()
+            assert len(graphs.times) > len(held)
             with (tmp_path / "live.csv").open() as f:
                 assert float(next(csv.DictReader(f))["amps"]) < 0
             window.refresh.click()
@@ -67,7 +92,17 @@ def test_entry_point(monkeypatch, tmp_path):
             await until(lambda: window.mode.isEnabled())
             assert window.values["amps"].text() == "—"
             window.connect_button.click()
-            await until(lambda: window.meter and window.history)
+            await until(lambda: window.meter and window.graphs.history)
+            sample = graphs.history[-1][1]
+            graphs.history.clear()
+            graphs.history.extend((t, sample._replace(amps=-t)) for t in range(31))
+            graphs.traces[1].channel.setCurrentIndex(1)
+            assert graphs.times[graphs.visible()] == list(range(20, 31))
+            assert "Mean  -25.000000" in graphs.traces[1].stats.text()
+            graphs.traces[1].view.sigRangeChangedManually.emit([True, True])
+            assert graphs.pause.isChecked()
+            graphs.window.setCurrentText("All")
+            assert graphs.times[graphs.visible()] == list(range(31))
             checks.append(True)
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)

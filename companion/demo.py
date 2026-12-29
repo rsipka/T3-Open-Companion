@@ -7,7 +7,12 @@ import time
 class Demo:
     def __init__(self):
         self.reader = asyncio.StreamReader()
-        self.settings = {"DISP:ROT": "AUTO", "DISP:HOME": "HERO"}
+        self.settings = {
+            "DISP:ROT": "AUTO",
+            "DISP:HOME": "HERO",
+            "SENS:AVER:COUN": "4",
+            "SENS:SAMP:RATE": "100",
+        }
         self.logs = {
             "events.csv": b"ts_ms,event\n"
             + b"".join(f"{i * 1000},DEMO\n".encode() for i in range(100))
