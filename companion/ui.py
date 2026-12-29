@@ -20,6 +20,7 @@ from .settings import GROUPS, NOTES, SETTINGS, SWITCH
 from .storage import publish
 from .t3 import CSV_FIELDS, T3
 from .transport import Nordic, Session, Tcp, discover
+from .usb import UsbSerial, candidates
 
 
 def row(parent, *items):
@@ -67,9 +68,13 @@ class Window(W.QMainWindow):
         self.status.setTextFormat(Qt.PlainText)
         row(layout, title, None, self.status)
         self.mode = combo(["Bluetooth LE", "TCP gateway", "Simulator"])
+        if "--usb-scpi" in sys.argv:
+            self.mode.addItem("USB serial (experimental)")
         self.devices = W.QComboBox()
         self.devices.setMinimumWidth(280)
-        self.devices.setPlaceholderText("Scan for a nearby T3")
+        self.devices.setSizeAdjustPolicy(
+            W.QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
         self.scan = button("Scan", lambda: self.run(self.search))
         self.host = W.QLineEdit()
         self.host.setPlaceholderText("Pi hostname or IP")
@@ -262,8 +267,19 @@ class Window(W.QMainWindow):
         row(layout, self.command, self.send)
 
     def mode_changed(self):
+        usb = self.mode.currentIndex() == 3
+        self.devices.clear()
+        self.devices.setPlaceholderText(
+            "Select a USB SCPI bridge" if usb else "Scan for a nearby T3"
+        )
         for widget in (self.devices, self.scan):
-            widget.setVisible(self.mode.currentIndex() == 0)
+            widget.setVisible(self.mode.currentIndex() in (0, 3))
+        if hasattr(self, "message"):
+            self.message.setText(
+                "Requires a USB serial SCPI bridge or compatible firmware. T3 v0.6.1 HID does not provide readings."
+                if usb
+                else "Select a connection or try the simulator."
+            )
         for widget in (self.host, self.port):
             widget.setVisible(self.mode.currentIndex() == 1)
 
@@ -314,6 +330,15 @@ class Window(W.QMainWindow):
         self.devices.clear()
         self.message.setText("Scanning for five seconds…")
         try:
+            if self.mode.currentIndex() == 3:
+                self.message.setText("Listing USB serial ports…")
+                for label, port in await asyncio.to_thread(candidates):
+                    self.devices.addItem(label, port)
+                self.devices.setCurrentIndex(-1)
+                self.message.setText(
+                    f"{self.devices.count()} USB serial port(s). Select only a known SCPI bridge. T3 v0.6.1 HID is unsupported."
+                )
+                return
             for label, device in await discover():
                 self.devices.addItem(label, device)
             self.devices.setCurrentIndex(0)
@@ -343,6 +368,18 @@ class Window(W.QMainWindow):
                     if not self.host.text().strip():
                         raise ValueError("Enter a gateway hostname.")
                     link = Tcp(self.host.text().strip(), self.port.value())
+                case 3:
+                    selected = self.devices.currentData()
+                    if not selected:
+                        raise ValueError("Scan and select a known USB SCPI bridge.")
+                    if not await self.tools.confirm(
+                        "Open USB serial port",
+                        f"Open {selected.device} at 115200 baud and send the *IDN? query? "
+                        "Only proceed with a known T3 SCPI bridge or compatible firmware. "
+                        "Opening a serial port can reset unrelated devices. A non-isolated USB connection can distort current readings.",
+                    ):
+                        return
+                    link = UsbSerial(selected)
                 case _:
                     link = Demo()
             session = Session(link)

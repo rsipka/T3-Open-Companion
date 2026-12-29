@@ -13,7 +13,7 @@ from companion import ui
 
 def test_entry_point(monkeypatch, tmp_path):
     """Run the actual module with a Qt timer driving the visible window."""
-    monkeypatch.setattr(sys, "argv", ["companion", "--demo"])
+    monkeypatch.setattr(sys, "argv", ["companion", "--demo", "--usb-scpi"])
     checks = []
 
     async def until(predicate):
@@ -386,6 +386,53 @@ def test_entry_point(monkeypatch, tmp_path):
                 dialog.accept()
                 await until(lambda: not tools.busy)
                 assert bool(link.logs) == (word != "ERASE")
+            window.connect_button.click()
+            await until(window.mode.isEnabled)
+            from unittest.mock import MagicMock
+
+            from companion import usb
+
+            selected = usb.Port("virtual", 1, 2, "demo", None)
+
+            def ports():
+                return [("test bridge", selected)]
+
+            monkeypatch.setattr(ui, "candidates", ports)
+            monkeypatch.setattr(usb, "candidates", ports)
+            fake = MagicMock()
+            from queue import SimpleQueue
+
+            incoming = SimpleQueue()
+            fake.read.side_effect = lambda size: (
+                incoming.get() if not incoming.empty() else b""
+            )
+
+            def write(data):
+                incoming.put(
+                    (link.reply(data.decode().strip().upper()) + "\n").encode()
+                )
+                return len(data)
+
+            fake.write.side_effect = write
+            constructor = MagicMock(return_value=fake)
+            monkeypatch.setattr(usb.serial, "Serial", constructor)
+            window.mode.setCurrentIndex(3)
+            window.scan.click()
+            await until(lambda: window.devices.count() == 1)
+            assert window.devices.currentIndex() == -1
+            window.devices.setCurrentIndex(0)
+            await answer(window.connect_button, ui.W.QMessageBox.Cancel)
+            await until(window.mode.isEnabled)
+            constructor.assert_not_called()
+            await answer(window.connect_button)
+            await until(lambda: window.meter and window.graphs.history)
+            assert window.values["amps"].text().startswith("-")
+            assert fake.write.call_args_list[0].args[0] == b"*IDN?\n"
+            window.connect_button.click()
+            await until(window.mode.isEnabled)
+            fake.close.assert_called_once()
+            window.mode.setCurrentIndex(0)
+            assert not window.devices.count()
             checks.append(True)
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)

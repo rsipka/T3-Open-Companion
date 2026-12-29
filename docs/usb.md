@@ -1,0 +1,21 @@
+# USB measurements on the T3
+
+**Status for firmware v0.6.1** — use BLE or the TCP gateway. The side HID port enumerates, but the firmware provides no USB measurement channel. A USB cable alone cannot enable the experimental Companion connection. D+ and D− measurements describe the monitored USB lines and do not provide a host transport.
+
+## What works on the PC
+
+Launch `python -m companion --usb-scpi` or `./dist/T3-Companion/T3-Companion --usb-scpi`. Choose **USB serial (experimental)** and **Scan**. Scanning lists USB serial metadata without opening the ports or sending probes. The list excludes the documented T3 maintenance identities. It can include unrelated equipment. Select only a known compatible T3 SCPI bridge or development firmware. No bridge is bundled.
+
+**Connect** asks before opening the selected port, which can reset some equipment. Companion rechecks the port identity, opens at 115200 baud, 8N1 with no flow control and requests deasserted DTR/RTS. It sends `*IDN?` first and requires an `ATORCH,T3,` prefix before polling. The peer must accept LF-terminated ASCII commands, return one LF or CRLF line per query, and omit echoes, banners, unsolicited messages and setter acknowledgements. Existing SCPI timeouts and write confirmations apply. Rescan after unplugging.
+
+The [firmware user guide](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/USER-GUIDE.md#L194-L197) reports that a non-isolated host can alter the current path and add measurement noise. Prefer BLE with the side port disconnected for precision measurements. For wired development use appropriate galvanic USB isolation and compare against an independent reference. Companion retains signed readings without automatic zeroing or polarity changes.
+
+## Firmware feasibility and outstanding work
+
+- [Board notes](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/hardware/ac707n-br35-technical-notes.md#L19) describe HID enumeration as 0483:5B50. The [board patch](https://github.com/ThomasSebastianLE/Open-Atorch-T3/blob/b60c326/scripts/apply_t3_bsp.py#L492-L534) installs USB control handlers for maintenance and debug. The [diagnostic packet](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/vendor/open-atorch-t3/src/t3_bsp.c#L755-L774) contains touch and key state. Do not repurpose recovery requests for readings.
+- The [pinned JieLi SDK](https://gitlab.zh-jieli.com/e_badge/e_badge_707_sdk_200/-/tree/d0167685d032d745d88fe50233302edd46941622/SDK/apps/common/device/usb/device) provides CDC under `TCFG_USB_SLAVE_CDC_ENABLE`. Inspect `task_pc.c` for the wakeup handler and task-level RX dispatch, `usb_device.c` for class registration and `cdc.c` for line-state setup and bulk writes. Confirm that the final build includes the class and host line-state negotiation enables TX. Check endpoint allocation, composite descriptors, derived product ID, RAM and firmware slot space. Preserve HID and validate recovery compatibility separately.
+- Feed received bytes in task context through [t3_scpi_chan_feed](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/proto/t3_scpi.c#L2574-L2587). Provide a reply callback that handles partial CDC writes. Reset the assembler and pending replies on detach. Serialize access to shared instrument state and define USB access policy independently of the BLE allowlist.
+- The [build overlay](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/scripts/apply_f1_overlay.py#L252-L255) and [application](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/app/t3_app_main.c#L63) configure a single SCPI channel. For simultaneous BLE and USB, raise both counts to two and allocate independent channel state. The overlay estimates an extra 1,676 bytes of static storage per channel. Otherwise enforce mutually exclusive sessions.
+- Validate a development build with isolated hardware using identification and read-only snapshots, fragmented lines, unplug/reconnect, stalled responses and BLE coexistence. Compare measurement noise and current direction. No physical USB measurements or firmware changes were made for this PC prototype.
+
+The Linux pseudo-terminal test covers actual serial I/O with fragmented replies, negative current and timeout closure. The Qt test uses a mock serial device to exercise scan, cancel, connect, plot and disconnect.
