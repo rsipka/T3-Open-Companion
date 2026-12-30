@@ -34,11 +34,11 @@ Keep the entire output folder together. On Linux launch `dist/T3-Companion/T3-Co
 
 ## Desktop packages and releases
 
-The [Desktop packages workflow](../.github/workflows/packages.yml) runs tests and native x64 builds on Windows and Linux for pull requests, pushes to `main`, manual dispatch and pushed `v*` tags. CI artifacts expire after 14 days.
+The [Desktop packages workflow](../.github/workflows/packages.yml) runs tests and native x64 and ARM64 builds on Windows and Linux for pull requests, pushes to `main`, manual dispatch and pushed `v*` tags. CI artifacts expire after 14 days.
 
-On Windows x64 with Python 3.12 and the project environment activated, run `python -m pip install -e ".[dev,package]"` and `python packaging/windows.py`. The script freezes the GUI and extracts the portable ZIP from `dist/windows/` to a temporary directory to test both simulators. After both tests pass, it writes the ZIP checksum to `dist/windows/SHA256SUMS.windows`. Check a download with `Get-FileHash .\t3-companion-*-windows-x64.zip -Algorithm SHA256`.
+On Windows x64 or ARM64 with native Python 3.12 and the project environment activated, run `python -m pip install -e ".[dev,package]"` and `python packaging/windows.py`. The script freezes the GUI and extracts the portable ZIP from `dist/windows/` to a temporary directory to test both simulators. After both tests pass, it writes the ZIP checksum to `dist/windows/SHA256SUMS.windows-<arch>`. Check a download with `Get-FileHash .\t3-companion-*-windows-*.zip -Algorithm SHA256`.
 
-To publish, review the licenses and successful build results, then push a tag matching `v` plus the exact version in `companion/__init__.py`. Only a tag push can run the release job with repository write access. Both platform jobs must succeed. The job checks the tag still points to the built commit, verifies that the Linux and Windows build manifests match exactly the four expected Linux packages and one Windows ZIP respectively, and creates a GitHub Release with generated notes, four Linux packages, the Windows ZIP and a combined `SHA256SUMS`. These unsigned release downloads persist independently of CI artifacts. Existing releases are never overwritten.
+To publish, review the licenses and successful build results, then push a tag matching `v` plus the exact version in `companion/__init__.py`. Only a tag push can run the release job with repository write access. All four native jobs must succeed. The job checks the tag still points to the built commit, verifies that each build manifest matches exactly its own architecture’s packages, and creates a GitHub Release with generated notes, eight Linux packages, two Windows ZIPs and a combined `SHA256SUMS`. These unsigned release downloads persist independently of CI artifacts. Existing releases are never overwritten.
 
 ### Third-party notices
 
@@ -50,7 +50,7 @@ Review `THIRD-PARTY-NOTICES/INDEX.txt`, the per-wheel native file lists and the 
 
 ### Reproduce locally
 
-Use an x86-64 Ubuntu 24.04 or Mint 22 machine. Install the system packages listed in the workflow's **Install build tools** step. The build downloads a pinned AppImage runtime on first use and verifies its SHA-256. Run from the repository root with the project virtual environment activated.
+Use Ubuntu 24.04 on x86-64 or ARM64, or Mint 22 on x86-64. Build on the target architecture. The ARM target requires a 64-bit OS and uses `aarch64` for AppImage, RPM and Flatpak, and `arm64` for DEB. Install the system packages listed in the workflow's **Install build tools** step. The build downloads a pinned AppImage runtime on first use and verifies its SHA-256. Run from the repository root with the project virtual environment activated.
 
 ```sh
 python -m pip install -e '.[dev,package]'
@@ -61,17 +61,17 @@ packaging/linux/package.sh
 packaging/linux/check.sh
 ```
 
-The generated files are under `dist/linux/<version>/`. Build scripts replace files for the current version and update the checksum list. The standalone development bundle in `dist/T3-Companion/` stays separate. Use a clean build machine for distributable binaries. A newer host may introduce newer system library requirements.
+The generated files are under `dist/linux/<version>/<arch>/`. Build scripts replace files for the current version and update the checksum list. The standalone development bundle in `dist/T3-Companion/` stays separate. Use a clean build machine for distributable binaries. A newer host may introduce newer system library requirements.
 
 The checks extract AppImage, DEB and RPM, and install Flatpak into a disposable user repository. Each launcher must report the expected version and show a signed XT369P simulator reading before exiting. No meter is needed. With `org.freedesktop.Platform//25.08` installed **system-wide**, run `packaging/linux/check.sh --sandbox` to also launch the T3 simulator through Flatpak. CI uses the default checks. Native package installation, real Bluetooth and display integration need separate testing.
 
 ### Try an artifact
 
-Unzip the Actions artifact, change into its directory and run `sha256sum -c SHA256SUMS`. These are unsigned test builds. Verify that you trust the source before installation. Checksums only detect corruption. Review project and bundled dependency licenses before publishing releases.
+Unzip the Actions artifact, change into its directory and run `sha256sum -c SHA256SUMS.linux-*` for a CI artifact or `sha256sum -c SHA256SUMS` for a local build. These are unsigned test builds. Verify that you trust the source before installation. Checksums only detect corruption. Review project and bundled dependency licenses before publishing releases.
 
 | Format | Target and usage |
 | --- | --- |
-| AppImage | Linux x86-64, built on glibc 2.39. After ZIP extraction run `chmod +x *.AppImage`, then launch the file. If FUSE is unavailable, pass `--appimage-extract-and-run`. |
+| AppImage | Linux x86-64 or ARM64, built on glibc 2.39. After ZIP extraction run `chmod +x *.AppImage`, then launch the file. If FUSE is unavailable, pass `--appimage-extract-and-run`. |
 | DEB | Ubuntu 24.04 or compatible. Install with `sudo apt install ./t3-companion_*.deb`. |
 | RPM | Fedora-compatible system with glibc 2.39 or newer. Install with `sudo dnf install ./t3-companion-*.rpm`. |
 | Flatpak | Run `flatpak install --user --bundle ./t3-companion-*.flatpak`, then `flatpak run io.github.rsipka.T3Companion`. The bundle references Flathub for the Freedesktop 25.08 runtime. |

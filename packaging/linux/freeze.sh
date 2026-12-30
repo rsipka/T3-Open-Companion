@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[[ $(uname -sm) == 'Linux x86_64' ]]
+# shellcheck source=packaging/linux/arch.sh
+source packaging/linux/arch.sh
 python -m PyInstaller --noconfirm --windowed --onedir --name T3-Companion \
   --distpath build/linux/frozen --workpath build/linux/work --specpath build/linux \
   --collect-submodules bleak "$PWD/companion/__main__.py"

@@ -1,10 +1,11 @@
-"""Build and smoke-test the portable Windows x64 ZIP from the repository root."""
+"""Build and smoke-test the portable Windows x64 or ARM64 ZIP from the repository root."""
 
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from pathlib import Path
 
@@ -14,15 +15,17 @@ from companion import __version__
 
 
 def main():
+    arch = {"win-amd64": "x64", "win-arm64": "arm64"}.get(sysconfig.get_platform())
     if (
-        sys.platform != "win32"
+        not arch
+        or os.environ.get("EXPECTED_ARCH", arch) != arch
+        or sys.platform != "win32"
         or sys.maxsize < 2**32
-        or os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() != "AMD64"
     ):
-        raise SystemExit("Use 64-bit Python on x64 Windows.")
+        raise SystemExit("Use matching x64 or ARM64 Windows Python.")
     out = Path("dist/windows").resolve()
     out.mkdir(parents=True, exist_ok=True)
-    manifest = out / "SHA256SUMS.windows"
+    manifest = out / f"SHA256SUMS.windows-{arch}"
     manifest.unlink(missing_ok=True)
     name = "T3-Companion"
     subprocess.run(
@@ -47,7 +50,7 @@ def main():
     notices = third_party.collect(Path("build") / name)
     third_party.write(out / name, notices)
     archive = shutil.make_archive(
-        str(out / f"t3-companion-{__version__}-windows-x64"), "zip", out, name
+        str(out / f"t3-companion-{__version__}-windows-{arch}"), "zip", out, name
     )
     # Exercise the actual archive from outside the source tree.
     with tempfile.TemporaryDirectory() as tmp:

@@ -12,11 +12,18 @@ permissions:
 
 jobs:
   linux:
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    runs-on: ${{ matrix.runner }}
     env:
+      EXPECTED_ARCH: ${{ matrix.arch }}
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,17 +59,26 @@ jobs:
         run: packaging/linux/package.sh
       - name: Verify checksums and run each extracted simulator
         run: packaging/linux/check.sh
-      - name: Upload Linux x86-64 packages
+      - name: Identify Linux manifest before merging artifacts
+        working-directory: dist/linux/${{ steps.version.outputs.version }}/${{ matrix.arch }}
+        run: mv SHA256SUMS "SHA256SUMS.linux-$EXPECTED_ARCH"
+      - name: Upload Linux ${{ matrix.arch }} packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: t3-companion-linux-x86_64
-          path: dist/linux/${{ steps.version.outputs.version }}/
+          name: t3-companion-linux-${{ matrix.arch }}
+          path: dist/linux/${{ steps.version.outputs.version }}/${{ matrix.arch }}/
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
 
   windows:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64}
+          - {runner: windows-11-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       QT_QPA_PLATFORM: offscreen
@@ -73,7 +89,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-          architecture: x64
+          architecture: ${{ matrix.arch }}
       - name: Install dependencies
         run: python -m pip install -e ".[dev,package]"
       - run: python -m pip check
@@ -81,12 +97,14 @@ jobs:
         run: python -m pytest -q
       - name: Build and test portable ZIP
         run: python packaging/windows.py
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: t3-companion-windows-x64
+          name: t3-companion-windows-${{ matrix.arch }}
           path: |
-            dist/windows/*.zip
-            dist/windows/SHA256SUMS.windows
+            dist/windows/*-windows-${{ matrix.arch }}.zip
+            dist/windows/SHA256SUMS.windows-${{ matrix.arch }}
           compression-level: 0
           if-no-files-found: error
           retention-days: 14

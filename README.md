@@ -12,9 +12,9 @@ Plot live power measurements, compare sensor readings and save sessions from an 
 
 ## Quick start
 
-[GitHub Releases](https://github.com/rsipka/T3-Open-Companion/releases) provides packages for tagged versions. On Windows x64, extract the entire portable ZIP and run `T3-Companion\T3-Companion.exe`. Keep the adjacent `_internal` folder. Python is bundled. Downloads are unsigned. Compare the package hash with `SHA256SUMS` before running it.
+[GitHub Releases](https://github.com/rsipka/T3-Open-Companion/releases) provides packages for tagged versions. The first release (v0.7.3) offers x86-64 binaries. For ARM64 builds, choose `arm64` on Windows and Debian or `aarch64` for other Linux packages. On Windows, extract the entire portable ZIP and run `T3-Companion\T3-Companion.exe`. Keep the adjacent `_internal` folder. Python is bundled. Downloads are unsigned. Compare the package hash with `SHA256SUMS` before running it.
 
-For Linux x86-64, see [AppImage, DEB, RPM and Flatpak builds](docs/development.md#linux-packages) for installation and local verification.
+For Linux x86-64 and ARM64, see [AppImage, DEB, RPM and Flatpak builds](docs/development.md#linux-packages) for installation and local verification.
 
 ### Upgrading a Python installation to v0.7.3 or later
 

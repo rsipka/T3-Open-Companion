@@ -4,7 +4,7 @@ Release: 1
 Summary: Desktop measurement and logging for ATORCH T3 and XT369P meters
 License: AGPL-3.0-or-later
 URL: https://github.com/rsipka/T3-Open-Companion
-ExclusiveArch: x86_64
+ExclusiveArch: x86_64 aarch64
 # PyInstaller supplies private libraries. Don't strip or advertise them to RPM.
 AutoReqProv: no
 %global __os_install_post %{nil}
