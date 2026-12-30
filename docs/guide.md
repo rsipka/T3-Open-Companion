@@ -1,4 +1,4 @@
-# Using ATORCH T3 Companion
+# Using T3 Open Companion
 
 [Setup](../README.md) · [Sensors](#sensors-and-session-measurements) · [Settings](#instrument-settings) · [Recording](#standalone-recording) · [Graphs](#explore-a-trace)
 

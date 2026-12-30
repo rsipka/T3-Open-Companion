@@ -28,11 +28,13 @@ def test_entry_point(monkeypatch, tmp_path):
 
             assert ui.W.QApplication.applicationVersion() == __version__
             assert __version__ in window.windowTitle()
+            assert ui.W.QApplication.applicationName() == "T3 Open Companion"
+            assert window.windowTitle().startswith("T3 Open Companion ")
             assert window.badge.text().endswith("Simulator")
             window.version.click()
             await until(ui.W.QApplication.activeModalWidget)
             info = ui.W.QApplication.activeModalWidget()
-            assert info.windowTitle().startswith("About")
+            assert info.windowTitle() == "About T3 Open Companion"
             copy = next(
                 b
                 for b in info.findChildren(ui.W.QPushButton)

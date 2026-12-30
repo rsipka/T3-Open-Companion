@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$(python -c 'from companion import __version__; print(__version__)')
+app_name=$(python -c 'from companion import APP_NAME; print(APP_NAME)')
 base=t3-companion-$version-x86_64
 out="$PWD/dist/linux/$version"
 (cd "$out" && sha256sum -c SHA256SUMS)
@@ -12,7 +13,7 @@ export QT_QPA_PLATFORM=offscreen APPIMAGELAUNCHER_DISABLE=1
 unset PYTHONPATH
 smoke() {
     echo "Testing $1"
-    [[ $("$1" --version) == "ATORCH T3 Companion $version" ]]
+    [[ $("$1" --version) == "$app_name $version" ]]
     timeout 30 "$1" --demo-xt369p --smoke-test
 }
 "$out/$base.AppImage" --appimage-extract > /dev/null

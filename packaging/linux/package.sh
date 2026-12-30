@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.."
 id=io.github.rsipka.T3Companion
 name=t3-companion
 version=$(python -c 'from companion import __version__; print(__version__)')
+app_name=$(python -c 'from companion import APP_NAME; print(APP_NAME)')
 base=$name-$version-x86_64
 mkdir -p build/linux dist/linux
 work=$(mktemp -d "$PWD/build/linux/packages.XXXXXX")
@@ -25,7 +26,7 @@ desktop="$id.desktop"
 cat > "$prefix/share/applications/$desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=ATORCH T3 Companion
+Name=$app_name
 Comment=Plot and record ATORCH T3 and XT369P readings
 Exec=$name
 Icon=$id
