@@ -71,12 +71,16 @@ async def test_live_polarity_tracks_changes_without_altering_sign():
     session.query.side_effect = [
         "ATORCH,T3,123,dev",
         "*IDN?,SENSe:CURRent:REVerse:BOARD?,FETCh?",
+        "UNKNOWN,PENDING",
         "",
         "UNKNOWN,PENDING",
-        "5,-1,5,0,0,0,0,21",
         "UNKNOWN,FALLBACK",
         "5,-1,5,0,0,0,0,21",
+        "UNKNOWN,FALLBACK",
         "invalid",
+        "5,-1,5,0,0,0,0,21",
+        "invalid",
+        "BMP280,OK",
         "5,-1,5,0,0,0,0,21",
         "BMP280,OK",
     ]
@@ -107,3 +111,43 @@ async def test_legacy_meter_never_receives_unknown_polarity_command():
         "SYST:HELP:HEADers?",
         "FETCh?",
     ]
+
+
+@pytest.mark.parametrize(
+    "before,after,expected",
+    [
+        ("UNKNOWN,FALLBACK", "UNKNOWN,OK", "UNCERTAIN"),
+        ("UNKNOWN,OK", "UNKNOWN,FALLBACK", "UNCERTAIN"),
+        ("UNKNOWN,PENDING", "BMP280,OK", "UNCERTAIN"),
+        ("BMP280,OK", "ENS220,OK", "UNCERTAIN"),
+        ("", "UNKNOWN,OK", "UNKNOWN"),
+        ("BMP280,OK", "invalid", "UNKNOWN"),
+    ],
+)
+async def test_bracketed_polarity(monkeypatch, before, after, expected):
+    from companion import t3
+
+    clock = 0
+
+    async def query(cmd):
+        nonlocal clock
+        clock += 1
+        return next(replies)
+
+    replies = iter([before, "5,-1,5,0,0,0,0,21", after, "1000.25"])
+    monkeypatch.setattr(t3, "monotonic", lambda: clock)
+    session = AsyncMock()
+    session.query.side_effect = query
+    meter = T3(session)
+    meter.has_polarity = True
+    cycle = await meter.read_cycle(set(), {"pressure_hpa"}, {})
+    assert [c.args[0] for c in session.query.await_args_list] == [
+        t3.POLARITY_QUERY,
+        "FETCh?",
+        t3.POLARITY_QUERY,
+        "MEAS:PRES?",
+    ]
+    assert cycle.received == 2 and cycle.sample.offset("pressure_hpa") == 2
+    for values in (cycle.sample.csv_values(), cycle.sample.csv_values(2, 1, 3)):
+        row = dict(zip(t3.CSV_FIELDS, values, strict=True))
+        assert row["amps"] == -1 and row["current_polarity"] == expected

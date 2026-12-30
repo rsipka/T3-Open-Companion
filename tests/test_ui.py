@@ -150,7 +150,7 @@ def test_entry_point(monkeypatch, tmp_path):
 
             window.record.click()
             window.meter.session.link.polarity = "FALLBACK"
-            await until(window.polarity_warning.isVisible)
+            await until(lambda: "FALLBACK" in window.polarity_warning.text())
             assert "FALLBACK" in window.polarity_warning.text()
             await save_as("live.csv")
             await until(lambda: window.recording and window.rows)
@@ -199,7 +199,20 @@ def test_entry_point(monkeypatch, tmp_path):
                 row = next(csv.DictReader(f))
                 assert float(row["amps"]) < 0
                 assert row["current_polarity"] == "FALLBACK"
-            window.meter.session.link.polarity = "OK"
+            # Switch AUTO to manual after the measurement, before the second check.
+            simulator = window.meter.session.link
+            reply = simulator.reply
+
+            def change_after_fetch(cmd):
+                result = reply(cmd)
+                if cmd == "FETCH?":
+                    simulator.polarity = "OK"
+                    simulator.reply = reply
+                return result
+
+            simulator.reply = change_after_fetch
+            await until(lambda: "uncertain" in window.polarity_warning.text())
+            assert graphs.history[-1][1].current_polarity == "UNCERTAIN"
             await until(window.polarity_warning.isHidden)
             window.refresh.click()
             await until(lambda: window.save.isEnabled())

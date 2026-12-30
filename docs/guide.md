@@ -44,7 +44,7 @@ The firmware handles voltage scaling, signed current and accelerometer orientati
 
 ### Current polarity
 
-Companion reads `SYST:HELP:HEADers?` once when connecting. When the firmware advertises `SENS:CURR:REV:BOARD?`, Companion requests the direction status after each electrical query. The two replies are separate, so avoid changing direction settings while measuring. The signed value always comes from the meter.
+Companion reads `SYST:HELP:HEADers?` once when connecting. When the firmware advertises `SENS:CURR:REV:BOARD?`, Companion checks the board and direction status immediately before and after each `FETCh?`. The sample timestamp remains the receipt time of `FETCh?`. The firmware reports status separately, so a change that reverses between checks can go undetected. Avoid changing direction settings while measuring. The signed value always comes from the meter.
 
 Live CSV and graph CSV append `current_polarity`. A warning above the tabs remains visible while polarity is uncertain, even when other operations update the status line.
 
@@ -53,6 +53,7 @@ Live CSV and graph CSV append `current_polarity`. A warning above the tabs remai
 | `OK` | Firmware reports a resolved direction. This does not independently verify wiring. |
 | `FALLBACK` | The meter assumed normal direction after detection failed. Check the sign before using this reading. |
 | `PENDING` | Detection is in progress. The firmware withholds signed readings. |
+| `UNCERTAIN` | The two board or direction reports differed. Do not rely on the sign of this sample. |
 | `UNKNOWN` | Status was unavailable, malformed or unsupported, including on v0.6.1. |
 | `PAUSED` | An audio capture interrupted PC sampling. The row contains no measurements. |
 

@@ -541,6 +541,7 @@ class Window(W.QMainWindow):
 
     def show_sample(self, sample, elapsed, utc, recording):
         warning = {
+            "UNCERTAIN": "⚠ Current polarity changed during sampling. The sign of this reading is uncertain.",
             "FALLBACK": "⚠ FALLBACK • Current polarity is assumed. The reported sign may be wrong.",
             "PENDING": "Current polarity detection is pending. Signed current is unavailable.",
             "UNKNOWN": "Current polarity unverified • The meter did not report direction status.",

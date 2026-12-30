@@ -166,6 +166,7 @@ class T3:
         # When skipping FETCH, anchor independent replies to the cycle start.
         skipped = self.next_fetch > 0 and monotonic() < self.next_fetch
         if not skipped:
+            before = await self.query(POLARITY_QUERY) if self.has_polarity else None
             line = await self.query("FETCh?")
         received = monotonic()
         utc = datetime.now(UTC).isoformat()
@@ -179,11 +180,16 @@ class T3:
                 self.next_fetch = received + delay if delay else 0.0
             else:
                 self.retry_electrical()
-        # Keep the FETCH receipt timestamp. The state can change on-device.
-        if self.has_polarity and not skipped:
-            sample = sample._replace(
-                current_polarity=polarity_status(await self.query(POLARITY_QUERY))
-            )
+            if self.has_polarity:
+                # Compare the complete board and trust replies. The FETCH
+                # receipt above stays the time anchor for all sensor offsets.
+                after = await self.query(POLARITY_QUERY)
+                status = polarity_status(after)
+                if "UNKNOWN" in (polarity_status(before), status):
+                    status = "UNKNOWN"
+                elif before != after:
+                    status = "UNCERTAIN"
+                sample = sample._replace(current_polarity=status)
         offsets = {}
 
         async def timed_query(cmd):
