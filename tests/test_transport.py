@@ -256,3 +256,51 @@ async def test_cancelled_close_waits_for_original_link_cleanup():
     finish.set()
     await second
     link.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "limit, expected", [(None, 20), (20, 20), (100, 100), (240, 240), (512, 240)]
+)
+async def test_ota_characteristic_write_limit(monkeypatch, limit, expected):
+    client = MagicMock()
+    client.services.get_characteristic.return_value.max_write_without_response_size = (
+        limit
+    )
+    client.write_gatt_char = AsyncMock()
+    monkeypatch.setattr("companion.transport.BleakClient", lambda *a, **kw: client)
+    link = Nordic("test")
+    line = b'SYST:OTA:DATA 700000,"' + b"A" * 216 + b'"\n'
+    await link.send_ota(line)
+    writes = [c.args[1] for c in client.write_gatt_char.await_args_list]
+    assert b"".join(writes) == line
+    assert max(map(len, writes)) == expected
+    client.write_gatt_char.reset_mock()
+    await link.send(line)
+    assert client.write_gatt_char.await_count == 12
+
+
+async def test_ota_window_serialized_and_validated_before_first_write():
+    link = AsyncMock()
+    link.reader = asyncio.StreamReader()
+    session = Session(link)
+    lines = tuple(f'SYST:OTA:DATA {i},"YQ=="' for i in range(3))
+    pos = "SYST:OTA:POS?"
+    for command, batch in [
+        (pos, lines + lines),
+        (pos, (*lines[:2], "*RST")),
+        ("Q?", lines),
+    ]:
+        with pytest.raises(ValueError):
+            await session.query(command, write=batch)
+    link.send.assert_not_awaited()
+    sent = []
+
+    async def send(data):
+        sent.append(data)
+        await asyncio.sleep(0)
+        if b"?" in data:
+            link.reader.feed_data(b"ok\n")
+
+    link.send.side_effect = send
+    await asyncio.gather(session.query(pos, write=lines), session.query("Q?"))
+    assert sent == [encode(line, False) for line in lines] + [encode(pos), encode("Q?")]

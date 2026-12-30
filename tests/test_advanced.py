@@ -377,3 +377,55 @@ async def test_poll_waits_for_stream_and_resumes_after_cancel():
             await task
         assert (await pending).sample.amps < 0
         assert demo.client.callback is None
+
+
+@pytest.mark.parametrize("conservative, stride", [(False, 486), (True, 162)])
+async def test_stage_confirms_complete_windows_and_tail(conservative, stride):
+    demo = Demo()
+    demo.send = AsyncMock(wraps=demo.send)
+    session = Session(demo)
+    image = fw.inspect_image(package())._replace(raw=bytes(range(256)) * 4)
+    progress = []
+    await fw.stage(
+        session.query,
+        image,
+        lambda n, total: progress.append((n, total)),
+        asyncio.Event(),
+        conservative=conservative,
+    )
+    assert demo.client.stage == image.raw
+    assert progress == [(n, 1024) for n in range(stride, 1024, stride)] + [(1024, 1024)]
+    sent = [call.args[0] for call in demo.send.await_args_list]
+    assert sent.count(b"SYST:OTA:POS?\n") == 1 + len(progress)
+    assert all(len(line) <= 240 for line in sent)
+    assert not demo.client.installed
+
+
+@pytest.mark.parametrize("failure", ["cancel", "crc", "link"])
+async def test_ota_window_failure_never_replays_or_advances(failure):
+    demo = Demo()
+    session = Session(demo)
+    image = fw.inspect_image(package())._replace(raw=b"A" * 1024)
+    cancel = asyncio.Event()
+    offsets, confirmed = [], []
+    original = demo.send
+
+    async def send(data):
+        if data.startswith(b"SYST:OTA:DATA "):
+            offsets.append(int(data.split()[1].split(b",")[0]))
+            if failure == "link" and len(offsets) == 2:
+                raise ConnectionError("lost")
+            if failure == "cancel":
+                cancel.set()
+        if failure == "crc" and data == b"SYST:OTA:POS?\n" and offsets:
+            demo.reader.feed_data(b"1,486,1024,0,0\n")
+            return
+        await original(data)
+
+    demo.send = send
+    with pytest.raises((ValueError, ConnectionError), match="lost|mismatch|stopped"):
+        await fw.stage(session.query, image, lambda n, _: confirmed.append(n), cancel)
+    assert offsets == ([0, 162] if failure == "link" else [0, 162, 324])
+    assert confirmed == ([486] if failure == "cancel" else [])
+    assert session.closed == (failure == "link")
+    assert not demo.client.installed

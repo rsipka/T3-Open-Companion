@@ -126,11 +126,28 @@ class Session:
         if self.closed:
             raise ConnectionError("Session closed")
         command_to_send = write() if callable(write) else write
-        setter = encode(command_to_send, False) if command_to_send is not None else None
+        # Only the OTA position check accepts multiple setters. Validate the
+        # whole window before sending, under the same lock as its one reply.
+        send = self.link.send
+        if isinstance(command_to_send, tuple):
+            if command != "SYST:OTA:POS?" or not 1 <= len(command_to_send) <= 3:
+                raise ValueError("Invalid OTA window")
+            setters = tuple(encode(line, False) for line in command_to_send)
+            if any(
+                len(line) > 240 or not line.startswith(b"SYST:OTA:DATA ")
+                for line in setters
+            ):
+                raise ValueError("Invalid OTA data line")
+            if isinstance(self.link, Nordic):
+                send = self.link.send_ota
+        else:
+            setters = (
+                () if command_to_send is None else (encode(command_to_send, False),)
+            )
         try:
             async with asyncio.timeout(self.timeout if timeout is None else timeout):
-                if setter:
-                    await self.link.send(setter)
+                for setter in setters:
+                    await send(setter)
                 await self.link.send(payload)
                 try:
                     line = await self.link.reader.readline()
@@ -153,7 +170,7 @@ class Session:
                 if isinstance(exc, TimeoutError)
                 else f"{header} • {str(exc) or type(exc).__name__}"
             )
-            if setter:
+            if setters:
                 self.failure += " • Write outcome unknown. Read back before retrying."
             # After a timeout even a complete late line is unsafe to reuse.
             await self.close()
@@ -195,10 +212,17 @@ class Nordic:
         if not self.reader.at_eof() and not self.reader.exception():
             self.reader.feed_data(data)
 
-    async def send(self, data):
-        for start in range(0, len(data), 20):
+    async def send_ota(self, data):
+        # The characteristic limit can increase after service discovery.
+        rx = self.client.services.get_characteristic(RX)
+        limit = getattr(rx, "max_write_without_response_size", None)
+        size = min(limit, 240) if isinstance(limit, int) and limit > 0 else 20
+        await self.send(data, size)
+
+    async def send(self, data, size=20):
+        for start in range(0, len(data), size):
             await self.client.write_gatt_char(
-                RX, data[start : start + 20], response=False
+                RX, data[start : start + size], response=False
             )
 
     async def close(self):

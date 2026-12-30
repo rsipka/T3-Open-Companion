@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -123,6 +124,11 @@ class Advanced:
             "Use OTA ARM on the meter. Diagnostic unlock must be off. Logs are never cleared to make space."
         )
         panel.addWidget(self.ota_info)
+        self.conservative = W.QCheckBox("Conservative upload")
+        self.conservative.setToolTip(
+            "Confirm each 162-byte chunk and use 20-byte direct Bluetooth writes. Use this for unreliable links."
+        )
+        panel.addWidget(self.conservative)
         line = self.row(panel)
         self.stage = self.add(line, "Stage…", self.upload)
         self.verify = self.add(line, "Verify stage", self.verify_stage)
@@ -422,12 +428,31 @@ class Advanced:
         self.progress.setRange(0, len(image.raw))
         self.progress.setValue(0)
         self.progress.show()
-        if await self.query("*IDN?") != self.w.status.text():
-            raise ValueError("Connected instrument changed. Staging cancelled.")
-        await fw.stage(
-            self.query, image, lambda n, total: self.progress.setValue(n), self.cancel
-        )
-        await self.ota_status()
+        meter = self.w.meter
+        async with meter.acquisition:
+            if await self.query("*IDN?") != self.w.status.text():
+                raise ValueError("Connected instrument changed. Staging cancelled.")
+            self.w.measurement_gap("PAUSED")
+            self.w.sensors.show_readings({}, [])
+            started = time.monotonic()
+
+            def confirmed(done, total):
+                self.progress.setValue(done)
+                elapsed = time.monotonic() - started
+                speed = done / max(elapsed, 0.001)
+                minutes, seconds = divmod(round((total - done) / speed), 60)
+                self.result.setText(
+                    f"{done:,} / {total:,} bytes confirmed  •  {speed:,.0f} B/s  •  about {minutes}:{seconds:02} left"
+                )
+
+            await fw.stage(
+                self.query,
+                image,
+                confirmed,
+                self.cancel,
+                conservative=self.conservative.isChecked(),
+            )
+            await self.ota_status()
         return "Upload complete. Verify stage before installation."
 
     async def verify_stage(self):

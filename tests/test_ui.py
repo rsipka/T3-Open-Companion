@@ -486,8 +486,25 @@ def test_entry_point(monkeypatch, tmp_path):
             advanced.choose.click()
             await save_as("test.t3ota")
             await until(lambda: advanced.image is not None and not advanced.busy)
+            during_stage = []
+
+            def monitor_stage(cmd):
+                if link.client.ota == 1 and advanced.busy:
+                    during_stage.append(cmd)
+                return original_reply(cmd)
+
+            link.reply = monitor_stage
             await type_answer(advanced.stage, "STAGE")
+            link.reply = original_reply
             assert link.client.ota == 1, advanced.result.text()
+            assert during_stage == [
+                "SYST:OTA:POS?",
+                "SYST:OTA:POS?",
+                "SYST:OTA:STAT?",
+                "DIAG:OTA:LAST?",
+            ]
+            assert advanced.progress.value() == len(advanced.image.raw)
+            await until(lambda: graphs.history[-1][1].volts is not None)
             advanced.verify.click()
             await until(lambda: link.client.ota == 2 and not advanced.busy)
             await type_answer(advanced.install, "INSTALL wrong")

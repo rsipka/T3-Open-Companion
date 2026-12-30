@@ -11,6 +11,8 @@ from typing import NamedTuple
 from .management import fields, logger_status
 from .models import BOARDS, identify_model
 
+CHUNK_BYTES = 162
+WINDOW_LINES = 3
 STATUS = "SYST:OTA:STAT?"
 MAX_SIZE = 720896 - 16384
 
@@ -118,7 +120,7 @@ async def preflight(query, image):
         raise ValueError("Stop audio, logging and event mirroring before OTA.")
 
 
-async def stage(query, image, progress, cancel):
+async def stage(query, image, progress, cancel, *, conservative=False):
     await preflight(query, image)
     mem = fields(await query("MMEM:STAT?"))
     if (
@@ -136,18 +138,25 @@ async def stage(query, image, progress, cancel):
     if numbers(await query(pos, write=begin), 5) != (1, 0, total, 0, 0):
         raise ValueError("Staging not confirmed")
     crc = 0
-    for offset in range(0, total, 162):
+    window = 1 if conservative else WINDOW_LINES
+    for offset in range(0, total, window * CHUNK_BYTES):
         if cancel.is_set():
             raise ValueError(
                 "Upload stopped. Use Discard stage to remove the partial package."
             )
-        chunk = image.raw[offset : offset + 162]
-        cmd = f'SYST:OTA:DATA {offset},"{base64.b64encode(chunk).decode()}"'
-        crc = zlib.crc32(chunk, crc)
-        end = offset + len(chunk)
-        if numbers(await query(pos, write=cmd), 5) != (1, end, total, crc, 0):
+        end = min(offset + window * CHUNK_BYTES, total)
+        commands = []
+        for start in range(offset, end, CHUNK_BYTES):
+            chunk = image.raw[start : start + CHUNK_BYTES]
+            commands.append(
+                f'SYST:OTA:DATA {start},"{base64.b64encode(chunk).decode()}"'
+            )
+            crc = zlib.crc32(chunk, crc)
+        # Keep the legacy single setter path for conservative transfers.
+        writes = commands[0] if conservative else tuple(commands)
+        if numbers(await query(pos, write=writes), 5) != (1, end, total, crc, 0):
             raise ValueError(
-                f"Staging mismatch at byte {offset}. Check status before continuing."
+                f"Staging mismatch after {offset:,} confirmed bytes. Check status before continuing."
             )
         progress(end, total)
 
