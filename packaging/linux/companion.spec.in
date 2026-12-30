@@ -2,7 +2,7 @@ Name: t3-companion
 Version: %{app_version}
 Release: 1
 Summary: Desktop measurement and logging for ATORCH T3 and XT369P meters
-License: LicenseRef-Unspecified
+License: AGPL-3.0-or-later
 URL: https://github.com/rsipka/T3-Open-Companion
 ExclusiveArch: x86_64
 # PyInstaller supplies private libraries. Don't strip or advertise them to RPM.
@@ -20,6 +20,7 @@ mkdir -p "%{buildroot}"
 cp -a "$T3_PREFIX" "%{buildroot}/usr"
 
 %files
+%license /usr/share/doc/t3-companion/copyright
 /usr/lib/t3-companion
 /usr/bin/t3-companion
 /usr/share/applications/io.github.rsipka.T3Companion.desktop

@@ -39,6 +39,7 @@ def about(window):
     layout.addWidget(heading)
     details = [
         ("Application", __version__),
+        ("License", "AGPL-3.0-or-later"),
         ("Firmware target", f"T3 Open v{FIRMWARE_TARGET} · XT369P branch"),
         ("Connected instrument", window.status.text() if window.meter else "None"),
         ("Platform", f"{platform.system()} {platform.machine()}"),

@@ -43,6 +43,7 @@ def test_entry_point(monkeypatch, tmp_path):
             copy.click()
             text = ui.W.QApplication.clipboard().text()
             assert __version__ in text and "SIMULATOR" not in text
+            assert "AGPL-3.0-or-later" in text
             info.reject()
             assert window.values["amps"].text().startswith("-")
             assert window.graphs.traces[0].curve.getData()[0].size

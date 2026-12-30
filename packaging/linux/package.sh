@@ -16,6 +16,8 @@ root="$work/native"
 prefix="$root/usr"
 mkdir -p "$out" "$prefix"/{bin,lib,share/applications,share/icons/hicolor/96x96/apps}
 cp -a build/linux/frozen/T3-Companion "$prefix/lib/$name"
+install -Dm644 LICENSE "$prefix/share/doc/$name/copyright"
+cmp LICENSE "$prefix/lib/$name/LICENSE"
 chmod -R go-w "$prefix/lib/$name"
 cat > "$prefix/bin/$name" <<'EOF'
 #!/bin/sh

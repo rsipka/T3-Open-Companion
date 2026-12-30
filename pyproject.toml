@@ -1,9 +1,11 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "t3-open-companion"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 dynamic = ["version"]
 requires-python = ">=3.11"
 dependencies = ["pyserial>=3.5,<4", "numpy>=1.25", "PySide6-Essentials>=6.8,<7", "bleak>=1,<4", "pyqtgraph>=0.14,<0.15", "qasync>=0.28,<0.30"]

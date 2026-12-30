@@ -95,3 +95,7 @@ For XT369P, use direct BLE first. The branch's Pi gateway still expects a T3 ide
 - **Export refused?** Choose an unused filename on a local filesystem. Backup publication must be flushed successfully before erasure.
 
 The Linux bundle and offscreen desktop workflows have been tested locally. The Windows CI job tests both simulators. Physical hardware, macOS packaging, calibration and OTA installation still need verification. See [development and packaging](docs/development.md) for tests, build commands and protocol references.
+
+## License
+
+T3 Open Companion is licensed under the [GNU Affero General Public License, version 3 or later](LICENSE) (`AGPL-3.0-or-later`). Third-party components retain their own licenses.

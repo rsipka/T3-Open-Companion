@@ -5,6 +5,7 @@ version=$(python -c 'from companion import __version__; print(__version__)')
 app_name=$(python -c 'from companion import APP_NAME; print(APP_NAME)')
 base=t3-companion-$version-x86_64
 out="$PWD/dist/linux/$version"
+license="$PWD/LICENSE"
 (cd "$out" && sha256sum -c SHA256SUMS)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -13,6 +14,7 @@ export QT_QPA_PLATFORM=offscreen APPIMAGELAUNCHER_DISABLE=1
 unset PYTHONPATH
 smoke() {
     echo "Testing $1"
+    cmp "$license" "$(dirname "$(readlink -f "$1")")/../share/doc/t3-companion/copyright"
     [[ $("$1" --version) == "$app_name $version" ]]
     timeout 30 "$1" --demo-xt369p --smoke-test
 }

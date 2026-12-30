@@ -38,6 +38,7 @@ def main():
         ],
         check=True,
     )
+    shutil.copyfile("LICENSE", out / name / "LICENSE")
     archive = shutil.make_archive(
         str(out / f"t3-companion-{__version__}-windows-x64"), "zip", out, name
     )
@@ -45,6 +46,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         shutil.unpack_archive(archive, tmp)
         exe = Path(tmp) / name / (name + ".exe")
+        if (exe.parent / "LICENSE").read_bytes() != Path("LICENSE").read_bytes():
+            raise SystemExit("Missing or incorrect license in Windows ZIP")
         for model in ("--demo", "--demo-xt369p"):
             subprocess.run(
                 [str(exe), model, "--smoke-test"],
