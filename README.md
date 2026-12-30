@@ -16,6 +16,20 @@ Plot live power measurements, compare sensor readings and save sessions from an 
 
 For Linux x86-64, see [AppImage, DEB, RPM and Flatpak builds](docs/development.md#linux-packages) for installation and local verification.
 
+### Upgrading a Python installation to v0.7.3 or later
+
+The Python distribution changed from `atorch-t3-companion` to `t3-open-companion`. Both names share the `companion` module and `t3-companion` launcher. Removing the old distribution after installing the new one can break the launcher or remove shared files. Packaged desktop apps need no migration.
+
+Use a fresh virtual environment in a new directory, or activate your existing environment and run these commands from the updated repository root **in this order**. If both distributions are already installed, the same steps reinstall the new one and restore the launcher.
+
+```sh
+python -m pip uninstall atorch-t3-companion
+python -m pip install -e .
+python -m companion --version
+```
+
+### New Python installation
+
 Use the simulator to explore the app without a meter. You'll need Git, a desktop session and Python 3.11 or 3.12.
 
 ```sh
