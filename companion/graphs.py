@@ -67,10 +67,14 @@ class Trace(W.QWidget):
         header.addWidget(self.cursor)
         header.addStretch()
         self.stats = W.QLabel()
+        self.stats.setObjectName("muted")
         self.header = header
         self.outer = layout
         header.addWidget(self.stats)
-        self.chart = pg.PlotWidget(background="#101820")
+        self.chart = pg.PlotWidget(background="#101c27")
+        self.chart.getAxis("bottom").setTextPen("#a9bed1")
+        for axis in ("bottom", "left"):
+            self.chart.getAxis(axis).setPen("#537088")
         self.chart.setMinimumHeight(98)
         self.chart.setMenuEnabled(False)
         self.chart.hideButtons()
@@ -101,6 +105,7 @@ class Trace(W.QWidget):
             self.values,
             pen=pg.mkPen(color, width=2),
             connect="finite",
+            antialias=len(self.times) < 2000,
             symbol="o"
             if len(self.times) == 1 and np.isfinite(self.values[0])
             else None,
@@ -241,6 +246,7 @@ class Graphs(W.QWidget):
         size = self.count.currentIndex() + 1
         self.traces = self.slots[:size]
         compact = size >= 3
+        height = 165 if compact else 152
         for trace in self.slots:
             self.stack.removeWidget(trace)
             trace.hide()
@@ -249,7 +255,7 @@ class Graphs(W.QWidget):
             self.stack.addWidget(
                 trace, i // 2 if compact else i, i % 2 if compact else 0, 1, span
             )
-            trace.setMinimumHeight(165)
+            trace.setMinimumHeight(height)
             trace.outer.removeWidget(trace.stats)
             trace.header.removeWidget(trace.stats)
             if compact:
@@ -259,7 +265,7 @@ class Graphs(W.QWidget):
             trace.chart.showAxis("bottom", compact or i == size - 1)
             trace.chart.getAxis("bottom").showLabel(not compact and i == size - 1)
             trace.show()
-        self.panel.setMinimumHeight(((size + 1) // 2 if compact else size) * 165)
+        self.panel.setMinimumHeight(((size + 1) // 2 if compact else size) * height)
         self.toggle_grid(self.grid.isChecked())
         self.render()
         self.sync_range(self.master, self.master.viewRange()[0])

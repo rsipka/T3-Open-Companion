@@ -24,6 +24,24 @@ def test_entry_point(monkeypatch, tmp_path):
     async def exercise(window):
         try:
             await until(lambda: window.graphs.history)
+            from companion import __version__
+
+            assert ui.W.QApplication.applicationVersion() == __version__
+            assert __version__ in window.windowTitle()
+            assert window.badge.text().endswith("Simulator")
+            window.version.click()
+            await until(ui.W.QApplication.activeModalWidget)
+            info = ui.W.QApplication.activeModalWidget()
+            assert info.windowTitle().startswith("About")
+            copy = next(
+                b
+                for b in info.findChildren(ui.W.QPushButton)
+                if b.text() == "Copy version info"
+            )
+            copy.click()
+            text = ui.W.QApplication.clipboard().text()
+            assert __version__ in text and "SIMULATOR" not in text
+            info.reject()
             assert window.values["amps"].text().startswith("-")
             assert window.graphs.traces[0].curve.getData()[0].size
             window.send.click()

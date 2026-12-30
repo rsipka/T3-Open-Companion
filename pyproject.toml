@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "atorch-t3-companion"
-version = "0.6.2"
+dynamic = ["version"]
 requires-python = ">=3.11"
 dependencies = ["pyserial>=3.5,<4", "numpy>=1.25", "PySide6-Essentials>=6.8,<7", "bleak>=1,<4", "pyqtgraph>=0.14,<0.15", "qasync>=0.28,<0.30"]
 
@@ -18,3 +18,6 @@ t3-companion = "companion.ui:main"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.setuptools.dynamic]
+version = {attr = "companion.__version__"}

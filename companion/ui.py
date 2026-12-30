@@ -10,6 +10,7 @@ import qasync
 from PySide6 import QtWidgets as W
 from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
 
+from . import APP_NAME, __version__, theme
 from .advanced import Advanced
 from .demo import Demo
 from .device_ui import DeviceTools
@@ -49,8 +50,9 @@ def button(text, action):
 class Window(W.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("ATORCH  /  T3 Companion")
-        self.resize(1100, 740)
+        self.setWindowTitle(f"{APP_NAME}  ·  v{__version__}")
+        self.setWindowIcon(theme.mark())
+        self.resize(1160, 790)
         self.jobs = set()
         self.meter = None
         self.recording = None
@@ -63,16 +65,28 @@ class Window(W.QMainWindow):
         layout = W.QVBoxLayout(root)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(8)
-        title = W.QLabel("T3  /  Companion")
-        title.setStyleSheet("font-size:21px;font-weight:700")
+        logo = W.QLabel()
+        logo.setPixmap(self.windowIcon().pixmap(32, 32))
+        title = W.QLabel(APP_NAME)
+        title.setObjectName("title")
+        self.version = button(f"v{__version__}", lambda: theme.about(self))
+        self.version.setObjectName("version")
+        self.version.setAccessibleName("About " + APP_NAME)
+        self.version.setToolTip("About this build and firmware compatibility")
         self.status = W.QLabel("Disconnected")
         self.status.setTextFormat(Qt.PlainText)
-        row(layout, title, None, self.status)
+        self.status.setObjectName("muted")
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.badge = W.QLabel()
+        self.badge.setAlignment(Qt.AlignCenter)
+        self.connection_state("Offline")
+        row(layout, logo, title, self.version, None, self.status, self.badge)
+        layout.addSpacing(3)
         self.mode = combo(["Bluetooth LE", "TCP gateway", "Simulator"])
         if "--usb-scpi" in sys.argv:
             self.mode.addItem("USB serial (experimental)")
         self.devices = W.QComboBox()
-        self.devices.setMinimumWidth(280)
+        self.devices.setMinimumWidth(320)
         self.devices.setSizeAdjustPolicy(
             W.QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
@@ -84,6 +98,7 @@ class Window(W.QMainWindow):
         self.port.setValue(5026)
         self.connect_button = button("Connect", self.toggle)
         self.connect_button.setObjectName("primary")
+        self.connect_button.setMinimumWidth(140)
         row(
             layout,
             self.mode,
@@ -110,24 +125,28 @@ class Window(W.QMainWindow):
         self.message = W.QLabel("Select a connection or try the simulator.")
         self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
-        layout.addWidget(self.message)
+        self.message.setObjectName("foot")
+        self.elapsed = W.QLabel()
+        self.elapsed.setObjectName("muted")
+        self.elapsed.setToolTip("Elapsed time since this connection started")
+        footer = W.QHBoxLayout()
+        footer.addWidget(self.message, 1)
+        footer.addWidget(self.elapsed)
+        layout.addLayout(footer)
         self.controls(False)
-        self.setStyleSheet("""
-        QWidget {background:#101820;color:#dce7f0;font-size:14px}
-        QTabWidget::pane {border:1px solid #2b3c4b}
-        QTabBar::tab {border:0;background:#101820;padding:10px 19px;color:#90a8bd}
-        QTabBar::tab:selected {border-bottom:2px solid #6ae2cb;color:#6ae2cb}
-        QPushButton,QLineEdit,QComboBox,QSpinBox,QPlainTextEdit,QListWidget {
-            background:#1b2a38;border:1px solid #364b60;border-radius:5px;padding:7px}
-        QPushButton {padding:8px 15px;font-weight:600}
-        QPushButton:hover {background:#304659}
-        QPushButton#primary:enabled {background:#6ae2cb;color:#10242a}
-        QWidget:disabled {color:#738496}
-        QListWidget::item {padding:10px}
-        QListWidget::item:selected {background:#24526a}
-        QProgressBar {border:1px solid #31495a;text-align:center}
-        QProgressBar::chunk {background:#246b6b}
-        """)
+        self.setStyleSheet(theme.STYLE)
+
+    def connection_state(self, state):
+        fg, bg = {
+            "Live": ("#70e9c9", "#12342e"),
+            "Offline": ("#b2c5d5", "#20303d"),
+            "Connecting": ("#ffd593", "#3d3224"),
+            "Simulator": ("#c3b4ff", "#2b2744"),
+        }[state]
+        self.badge.setStyleSheet(
+            f"background:{bg};color:{fg};font-size:12px;font-weight:600;padding:5px 10px;border-radius:8px"
+        )
+        self.badge.setText("●  " + state)
 
     def page(self, name):
         widget = W.QWidget()
@@ -146,11 +165,17 @@ class Window(W.QMainWindow):
         self.values = {}
         for key, (name, unit, color, _) in METRICS.items():
             card = W.QFrame()
-            card.setStyleSheet("background:#192632;border-radius:6px")
+            card.setObjectName("metric")
             box = W.QVBoxLayout(card)
-            box.addWidget(W.QLabel(f"{name}   /   {unit}"))
+            box.setContentsMargins(11, 9, 11, 10)
+            box.setSpacing(4)
+            caption = W.QLabel(name)
+            caption.setObjectName("muted")
+            units = W.QLabel(unit)
+            units.setStyleSheet(f"color:{color};font-weight:600;font-size:13px")
+            row(box, caption, None, units)
             label = W.QLabel("—")
-            label.setStyleSheet(f"font-size:20px;font-weight:600;color:{color}")
+            label.setStyleSheet(f"font-size:21px;font-weight:600;color:{color}")
             box.addWidget(label)
             self.values[key] = label
             grid.addWidget(card, 1)
@@ -159,13 +184,16 @@ class Window(W.QMainWindow):
         )
         self.rate.setCurrentIndex(2)
         self.record = button("Record CSV…", self.toggle_record)
+        self.record.setObjectName("record")
+        hint = W.QLabel("Wheel to zoom   ·   Drag to pan   ·   Hover to inspect")
+        hint.setObjectName("muted")
         self.graphs = Graphs()
         self.graphs.expand.toggled.connect(cards.setHidden)
         self.graphs.export.connect(lambda kind: self.run(self.export_graph, kind))
         layout.addWidget(self.graphs, 1)
         row(
             layout,
-            W.QLabel("Wheel to zoom   ·   Drag to pan   ·   Hover to inspect"),
+            hint,
             None,
             W.QLabel("Poll delay"),
             self.rate,
@@ -311,6 +339,12 @@ class Window(W.QMainWindow):
             select.setEnabled(False)
             apply.setEnabled(False)
         self.connect_button.setText("Disconnect" if online else "Connect")
+        self.connect_button.setProperty("online", online)
+        self.connect_button.style().unpolish(self.connect_button)
+        self.connect_button.style().polish(self.connect_button)
+        if not online:
+            self.elapsed.clear()
+            self.connection_state("Offline")
 
     def run(self, func, *args):
         if not self.closing:
@@ -360,7 +394,8 @@ class Window(W.QMainWindow):
         session = None
         self.controls(True)
         self.tabs.setEnabled(False)
-        self.status.setText("Connecting…")
+        self.status.setText("")
+        self.connection_state("Connecting")
         try:
             match self.mode.currentIndex():
                 case 0:
@@ -391,12 +426,13 @@ class Window(W.QMainWindow):
                 await link.open()
                 identity = await meter.identify()
             self.status.setText(identity)
+            self.connection_state("Simulator" if isinstance(link, Demo) else "Live")
             self.output.appendPlainText("Connected • " + identity)
             self.graphs.clear()
             self.tools.connected()
             self.start = time.monotonic()
             self.message.setText(
-                "Current as reported by firmware • no zero or polarity correction"
+                "Signed current as reported by the meter  ·  No automatic zero or polarity correction"
             )
             self.meter = meter
             self.run(self.poll)
@@ -467,6 +503,8 @@ class Window(W.QMainWindow):
             await asyncio.sleep(int(self.rate.currentText().split()[0]) / 1000)
 
     def show_sample(self, sample, elapsed, utc, recording):
+        mins, seconds = divmod(int(elapsed), 60)
+        self.elapsed.setText(f"Session   {mins // 60:02}:{mins % 60:02}:{seconds:02}")
         self.graphs.append(elapsed, sample)
         for key, label in self.values.items():
             value = getattr(sample, key)
@@ -549,6 +587,8 @@ class Window(W.QMainWindow):
                 self.writer.writerow(["utc", *CSV_FIELDS])
                 self.recording.flush()
                 self.rows = 0
+                self.record.setCheckable(True)
+                self.record.setChecked(True)
                 self.record.setText("Stop CSV")
                 self.message.setText(f"Recording to {path}")
             except OSError:
@@ -558,6 +598,7 @@ class Window(W.QMainWindow):
     def stop_record(self):
         if self.recording:
             file, self.recording = self.recording, None
+            self.record.setCheckable(False)
             self.record.setText("Record CSV…")
             try:
                 file.close()
@@ -796,7 +837,13 @@ class Window(W.QMainWindow):
 
 
 def main():
+    if "--version" in sys.argv:
+        if sys.stdout is not None:
+            print(f"{APP_NAME} {__version__}")
+        return
     app = W.QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     loop = qasync.QEventLoop(app)
