@@ -20,7 +20,7 @@ LABELS = {
 }
 NOTES = {
     "Ripple": "Separate captures for amplitude and frequency. The firmware’s amplitude scale is unverified. Weak signals may return 0 Hz.",
-    "Environment": "Altitude uses the T3’s pressure reference. A missing barometer leaves both readings blank.",
+    "Environment": "Altitude uses the meter’s pressure reference. A missing barometer leaves both readings blank.",
     "Motion": "Acceleration is in mg. REL1 uses the meter’s tare. Roll is unavailable near vertical.",
     "Vibration": "100 ms vibration window. Enable the vibration monitor under Instrument to see RMS and peak.",
     "Audio": "Enable the microphone under Instrument for relative levels and spectrum. No audio is recorded.",

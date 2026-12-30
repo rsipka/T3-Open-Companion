@@ -13,12 +13,13 @@ from companion import calibration as cal
 from companion import capture
 from companion import firmware as fw
 from companion.demo import Demo
+from companion.models import T3_BOARD, XT369P
 from companion.t3 import T3
 from companion.transport import Session
 
 
-def package():
-    raw = bytes(range(256)) * 4
+def package(marker=b"ATORCH,T3,"):
+    raw = marker.ljust(64, b"\x00") + bytes(range(256)) * 4
     zipped = lzma.compress(
         raw,
         format=lzma.FORMAT_ALONE,
@@ -50,11 +51,12 @@ def test_bad_package(index):
         fw.inspect_image(bytes(raw))
 
 
-async def test_update_simulator():
-    demo = Demo()
+@pytest.mark.parametrize("board", [T3_BOARD, XT369P])
+async def test_update_simulator(board):
+    demo = Demo(board)
     files = demo.logs.copy()
     session = Session(demo)
-    image = fw.inspect_image(package())
+    image = fw.inspect_image(package(board.marker))
     with pytest.raises(ValueError):
         await fw.install(session, image)
     await fw.stage(session.query, image, lambda *_: None, asyncio.Event())
@@ -232,3 +234,44 @@ async def test_diagnostics_query_only():
         assert command.split()[0].endswith("?")
         assert await session.query(command)
     assert demo.client.ota == 0 and not demo.client.installed
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [b"", b"ATORCH,T3,ATORCH,XT369P,", b"ATORCH,T3,\0XT369P_BLE\0", b"\0T3_BLE\0"],
+)
+def test_ambiguous_or_unknown_target(marker):
+    with pytest.raises(ValueError, match="target"):
+        fw.inspect_image(package(marker))
+
+
+@pytest.mark.parametrize("board,wrong", [(T3_BOARD, XT369P), (XT369P, T3_BOARD)])
+async def test_cross_flash_rejected_before_write(board, wrong):
+    demo = Demo(board)
+    demo.send = AsyncMock(wraps=demo.send)
+    session = Session(demo)
+    image = fw.inspect_image(package(wrong.marker))
+    with pytest.raises(ValueError, match="cannot be used"):
+        await fw.stage(session.query, image, lambda *_: None, asyncio.Event())
+    with pytest.raises(ValueError, match="cannot be used"):
+        await fw.verify(session.query, image)
+    with pytest.raises(ValueError, match="cannot be used"):
+        await fw.install(session, image)
+    assert all(call.args[0] == b"*IDN?\n" for call in demo.send.await_args_list)
+
+
+async def test_board_changed_before_commit():
+    demo = Demo()
+    session = Session(demo)
+    image = fw.inspect_image(package())
+    await fw.stage(session.query, image, lambda *_: None, asyncio.Event())
+    original = session.final_write
+
+    async def switch(*args):
+        demo.board = XT369P
+        await original(*args)
+
+    session.final_write = switch
+    with pytest.raises(ValueError, match="cannot be used"):
+        await fw.install(session, image)
+    assert not demo.client.installed

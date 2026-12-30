@@ -6,6 +6,8 @@ from contextlib import suppress
 
 from bleak import BleakClient, BleakScanner
 
+from .models import BOARDS
+
 SERVICE, RX, TX = (f"6e40000{i}-b5a3-f393-e0a9-e50e24dcca9e" for i in range(1, 4))
 
 
@@ -18,7 +20,10 @@ async def discover():
         )
         for dev, adv in results.values()
         if SERVICE in adv.service_uuids
-        or "T3_MTR" in (adv.local_name or dev.name or "").upper()
+        or any(
+            board.ble_name in (adv.local_name or dev.name or "").upper()
+            for board in BOARDS.values()
+        )
     ]
 
 
@@ -87,9 +92,10 @@ class Session:
             check(await self._exchange(command, None))
             return await self._exchange(command, write)
 
-    async def final_write(self, status, check, command):
+    async def final_write(self, status, check, command, check_identity):
         """One terminal command that reboots the instrument without replying."""
         async with self.lock:
+            check_identity(await self._exchange("*IDN?", None))
             check(await self._exchange(status, None))
             try:
                 async with asyncio.timeout(self.timeout):

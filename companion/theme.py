@@ -39,7 +39,7 @@ def about(window):
     layout.addWidget(heading)
     details = [
         ("Application", __version__),
-        ("Firmware target", f"T3 Open v{FIRMWARE_TARGET}"),
+        ("Firmware target", f"T3 Open v{FIRMWARE_TARGET} · XT369P branch"),
         ("Connected instrument", window.status.text() if window.meter else "None"),
         ("Platform", f"{platform.system()} {platform.machine()}"),
         ("Runtime", f"Python {platform.python_version()}   ·   Qt {qVersion()}"),

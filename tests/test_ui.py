@@ -513,6 +513,28 @@ def test_entry_point(monkeypatch, tmp_path):
             fake.close.assert_called_once()
             window.mode.setCurrentIndex(0)
             assert not window.devices.count()
+            window.mode.setCurrentIndex(2)
+            channel = window.graphs.slots[0].channel
+            dp = channel.findData("dp_volts")
+            channel.setCurrentIndex(dp)
+            for model in ("XT369P", "T3"):
+                window.demo_model.setCurrentText(model)
+                window.connect_button.click()
+                await until(lambda: window.meter and window.graphs.history)
+                assert window.meter.board.name == model
+                assert not window.demo_model.isEnabled()
+                assert channel.model().item(dp).isEnabled() == (model == "T3")
+                assert window.values["amps"].text().startswith("-")
+                if model == "XT369P":
+                    assert not advanced.stage.isEnabled()
+                    assert not advanced.install.isEnabled()
+                    assert channel.currentIndex() != dp
+                    import pytest
+
+                    with pytest.raises(ValueError, match="cannot be used"):
+                        advanced.selected()
+                window.connect_button.click()
+                await until(window.mode.isEnabled)
             checks.append(True)
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)

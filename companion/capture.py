@@ -215,7 +215,7 @@ async def ready(query):
         or await query("SENS:MIC:STATE?") != "1"
     ):
         raise ValueError(
-            "Enable the microphone under Instrument, arm REC on the T3 and wait for IDLE."
+            "Enable the microphone under Instrument, arm REC on the meter and wait for IDLE."
         )
     return int(await query("SENS:MIC:SRAT?"))
 

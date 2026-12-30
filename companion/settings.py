@@ -97,7 +97,7 @@ SETTINGS = {key: spec for group in GROUPS.values() for key, spec in group.items(
 NOTES = {
     "Meter": "The meter sample rate is separate from PC polling. High rates may need shorter conversions or less averaging. Deadband suppresses small currents.",
     "Vibration": "Changing range clears the vibration FIFO and may lower the threshold. Maximum threshold is 1,000 mg per g of range.",
-    "Microphone": "Enabling the monitor activates the T3 microphone. This app does not start audio capture. Active capture can prevent changes.",
+    "Microphone": "Enabling the monitor activates the meter microphone. This app does not start audio capture. Active capture can prevent changes.",
     "Sound zones": "The low boundary must stay below the high boundary. Levels are relative to the meter.",
     "Device logger": "CIRC rotates files and can replace meas.old. STOP ends logging at the limit. Event mirroring rotates events.csv separately. Start and stop under Device logs.",
 }

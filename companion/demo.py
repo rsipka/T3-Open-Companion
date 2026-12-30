@@ -6,14 +6,17 @@ from collections import deque
 
 from .demo_advanced import DemoAdvanced
 from .management import LOG_FILES, RECORD, crc8
+from .models import T3_BOARD
 from .settings import SETTINGS
 from .transport import ReplyReader
 
 
 class Demo:
-    def __init__(self):
+    def __init__(self, board=T3_BOARD):
+        self.board = board
         self.reader = ReplyReader()
         self.settings = {k: spec.default for k, spec in SETTINGS.items()}
+        self.settings["SENS:CURR:DEAD"] = board.deadband_ma
         self.logs = {
             "events.csv": b"ts_ms,synced,sev,src,tag,v1,v2\n"
             + b"".join(f"{i * 1000},0,6,SYS,DEMO,0,0\n".encode() for i in range(100))
@@ -107,7 +110,14 @@ class Demo:
         if cmd == "MMEM:STAT?":
             return "MOUNTED=1,USED_BLK=1,TOTAL_BLK=176,FREE_B=716800,TOTAL_B=720896"
         if cmd == "*IDN?":
-            return "ATORCH,T3,SIMULATOR,0.6.1-demo"
+            return f"ATORCH,{self.board.name},SIMULATOR,0.6.1-demo"
+        if cmd in (
+            "MEAS:VOLT:DPL?",
+            "MEAS:VOLT:DPLUS?",
+            "MEAS:VOLT:DMIN?",
+            "MEAS:VOLT:DMINUS?",
+        ):
+            return "2.1" if self.board.usb_data else "9.91E37"
         if cmd in ("FETCH?", "FETC?"):
             t = time.monotonic() - self.start
             v = 5 + 0.024 * math.sin(3 * t)
@@ -143,7 +153,8 @@ class Demo:
             self.extrema["MEAS:VOLT:MIN?"] = min(
                 v, self.extrema.get("MEAS:VOLT:MIN?", v)
             )
-            return f"{v:.6f},{a:.6f},{w:.6f},{self.ah:.6f},{self.wh:.6f},2.1,2.1,{25 + math.sin(t / 5):.1f}"
+            usb = "2.1,2.1" if self.board.usb_data else "9.91E37,9.91E37"
+            return f"{v:.6f},{a:.6f},{w:.6f},{self.ah:.6f},{self.wh:.6f},{usb},{25 + math.sin(t / 5):.1f}"
         if cmd in self.extrema:
             return str(self.extrema[cmd])
         if cmd.startswith(("MEAS:", "SENS:TIME", "SENS:CURR:ZERO", "SENS:SAMP:STATUS")):

@@ -219,7 +219,7 @@ class DeviceTools:
     async def backup_and_erase(self):
         meter = self.window.meter
         await api.inventory(meter)
-        path = await self.window.destination("T3-backup.zip")
+        path = await self.window.destination(f"{self.window.board_name}-backup.zip")
         if not path:
             return
         self.window.message.setText("Saving and verifying all device logs…")
@@ -228,7 +228,7 @@ class DeviceTools:
         box = W.QInputDialog(self.window)
         box.setWindowTitle("Erase device logs")
         box.setLabelText(
-            "Permanently erase meas.bin, meas.old, events.csv and events.old on this T3?\n"
+            "Permanently erase meas.bin, meas.old, events.csv and events.old on this meter?\n"
             + self.window.status.text()
             + "\n"
             + "\n".join(f"{k}  ·  {len(v):,} bytes" for k, v in backup.files.items())
@@ -248,7 +248,7 @@ class DeviceTools:
             "Checking device logs against the backup before erasing…"
         )
         self.show_logger(await api.clear_logs(meter, backup, self.transfer_progress))
-        self.window.message.setText("Verified removal of saved T3 logs.")
+        self.window.message.setText("Verified removal of saved meter logs.")
         await self.window.list_files()
 
     def toggle_events(self):
@@ -305,7 +305,7 @@ class DeviceTools:
 
     async def export_events(self):
         events = list(self.events)
-        path = await self.window.destination("T3-events.csv")
+        path = await self.window.destination(f"{self.window.board_name}-events.csv")
         if path:
             output = io.StringIO(newline="")
             writer = csv.writer(output)

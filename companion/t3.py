@@ -1,4 +1,4 @@
-"""T3 open firmware v0.6.1 profile."""
+"""Shared T3 and XT369P open firmware profile."""
 
 import csv
 import math
@@ -8,6 +8,7 @@ from time import monotonic
 from typing import NamedTuple
 
 from .measurements import FIELD_QUERY, FIELDS, acquire
+from .models import T3_BOARD, identify_model
 from .settings import SETTINGS
 
 
@@ -63,11 +64,17 @@ class Cycle(NamedTuple):
     failures: list[str]
 
 
-def snapshot(line):
+def snapshot(line, board=T3_BOARD):
     if not line:
         raise ValueError("No snapshot • check INA226 and NTC sensors")
     fields = list(map(float, line.split(",")))
-    if len(fields) != 8 or not all(math.isfinite(x) and abs(x) < 9e37 for x in fields):
+    if not board.usb_data:
+        if fields[5:7] != [9.91e37, 9.91e37]:
+            raise ValueError("Expected unavailable D+/D− fields")
+        fields[5:7] = [None, None]
+    if len(fields) != 8 or not all(
+        math.isfinite(x) and abs(x) < 9e37 for x in fields if x is not None
+    ):
         raise ValueError("Invalid FETCh? snapshot")
     volts, amps = fields[:2]
     return Sample(*fields, abs(volts / amps) if abs(amps) >= 0.001 else None)
@@ -100,6 +107,7 @@ FETCH_DELAYS = (0, 0, 2, 4, 8, 16, 30, math.inf)
 class T3:
     def __init__(self, session):
         self.session = session
+        self.board = T3_BOARD
         self.query = session.query
         self.retry_electrical()
 
@@ -113,8 +121,7 @@ class T3:
 
     async def identify(self):
         idn = await self.query("*IDN?")
-        if not idn.startswith("ATORCH,T3,"):
-            raise ValueError(f"Expected ATORCH T3, received {idn!r}")
+        self.board = identify_model(idn)
         return idn
 
     async def read_cycle(self, groups, channels, errors):
@@ -128,7 +135,7 @@ class T3:
         sample = Sample(*(None,) * len(ELECTRICAL))
         if not skipped:
             try:
-                sample = snapshot(line)
+                sample = snapshot(line, self.board)
             except ValueError:
                 delay = FETCH_DELAYS[self.fetch_failures]
                 self.fetch_failures += 1

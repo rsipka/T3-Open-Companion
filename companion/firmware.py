@@ -9,6 +9,7 @@ import zlib
 from typing import NamedTuple
 
 from .management import fields, logger_status
+from .models import BOARDS, identify_model
 
 STATUS = "SYST:OTA:STAT?"
 MAX_SIZE = 720896 - 16384
@@ -19,6 +20,7 @@ class Image(NamedTuple):
     length: int
     crc: int
     dcrc: int
+    model: str
 
     @property
     def digest(self):
@@ -71,7 +73,24 @@ def inspect_image(raw):
         or binascii.crc_hqx(app, 0) != dcrc
     ):
         raise ValueError("Firmware payload failed length or checksum verification")
-    return Image(raw, length, crc, dcrc)
+    # Both boards use AC707N. Inspect the decompressed IDN format string,
+    # and count legacy BLE markers as evidence of a conflicting target.
+    targets = [
+        b
+        for b in BOARDS.values()
+        if b.marker in app or f"\0{b.name}_BLE\0".encode("ascii") in app
+    ]
+    if len(targets) != 1 or targets[0].marker not in app:
+        raise ValueError(
+            "Unknown or ambiguous firmware target. Select an open firmware package for one board."
+        )
+    return Image(raw, length, crc, dcrc, targets[0].name)
+
+
+def check_model(idn, image):
+    board = identify_model(idn)
+    if board.name != image.model:
+        raise ValueError(f"{image.model} firmware cannot be used on {board.name}.")
 
 
 def load(path):
@@ -86,7 +105,8 @@ def numbers(line, count):
     return tuple(int(v, 16 if v.lower().startswith("0x") else 10) for v in parts)
 
 
-async def preflight(query):
+async def preflight(query, image):
+    check_model(await query("*IDN?"), image)
     if await query("SYST:DIAG?") != "0":
         raise ValueError("Disable diagnostic unlock. Use local OTA ARM only.")
     logger = await logger_status(query)
@@ -96,12 +116,10 @@ async def preflight(query):
         or not (await query("AUD:CAP:STAT?")).startswith("IDLE,")
     ):
         raise ValueError("Stop audio, logging and event mirroring before OTA.")
-    if not (await query("*IDN?")).startswith("ATORCH,T3,"):
-        raise ValueError("Unexpected device")
 
 
 async def stage(query, image, progress, cancel):
-    await preflight(query)
+    await preflight(query, image)
     mem = fields(await query("MMEM:STAT?"))
     if (
         mem.get("MOUNTED") != "1"
@@ -135,6 +153,7 @@ async def stage(query, image, progress, cancel):
 
 
 async def verify(query, image):
+    check_model(await query("*IDN?"), image)
     state, _, written, total, crc, _ = numbers(await query(STATUS), 6)
     if state not in (1, 2) or (written, total, crc) != image.identity:
         raise ValueError("The stage does not match the selected file.")
@@ -152,7 +171,7 @@ async def verify(query, image):
 
 
 async def install(session, image):
-    await preflight(session.query)
+    await preflight(session.query, image)
     if await verify(session.query, image) != 1:
         raise ValueError("Re-arm OTA on the meter first.")
 
@@ -160,4 +179,6 @@ async def install(session, image):
         if numbers(line, 6) != (2, 1, *image.identity, 1):
             raise ValueError("OTA state changed. Installation cancelled.")
 
-    await session.final_write(STATUS, check, "SYST:OTA:COMM")
+    await session.final_write(
+        STATUS, check, "SYST:OTA:COMM", lambda idn: check_model(idn, image)
+    )

@@ -6,7 +6,7 @@ from collections import deque
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtWidgets as W
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 
 from .measurements import CHANNELS as SENSOR_CHANNELS
 
@@ -273,6 +273,20 @@ class Graphs(W.QWidget):
     def toggle_grid(self, enabled):
         for trace in self.traces:
             trace.chart.showGrid(x=enabled, y=enabled, alpha=0.2)
+
+    def set_board(self, board):
+        for trace in self.slots:
+            channel = trace.channel
+            for key in ("dp_volts", "dm_volts"):
+                index = channel.findData(key)
+                channel.model().item(index).setEnabled(board.usb_data)
+                channel.setItemData(
+                    index,
+                    "" if board.usb_data else f"{board.name} has no USB data inputs",
+                    Qt.ToolTipRole,
+                )
+                if not board.usb_data and channel.currentIndex() == index:
+                    channel.setCurrentIndex(0 if key == "dp_volts" else 1)
 
     def clear(self):
         self.history.clear()

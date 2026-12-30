@@ -1,5 +1,5 @@
-"""Desktop companion for the ATORCH T3."""
+"""Desktop companion for the ATORCH T3 and XT369P."""
 
-__version__ = "0.6.3"
+__version__ = "0.7.0"
 FIRMWARE_TARGET = "0.6.1"
 APP_NAME = "ATORCH T3 Companion"

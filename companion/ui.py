@@ -17,6 +17,7 @@ from .device_ui import DeviceTools
 from .editors import editor
 from .graphs import METRICS, Graphs
 from .management import recording_csv
+from .models import BOARDS
 from .sensors import Sensors
 from .settings import GROUPS, NOTES, SETTINGS, SWITCH
 from .storage import publish
@@ -55,6 +56,7 @@ class Window(W.QMainWindow):
         self.resize(1160, 790)
         self.jobs = set()
         self.meter = None
+        self.board_name = "T3"
         self.recording = None
         self.closing = False
         self.disconnecting = False
@@ -85,6 +87,8 @@ class Window(W.QMainWindow):
         self.mode = combo(["Bluetooth LE", "TCP gateway", "Simulator"])
         if "--usb-scpi" in sys.argv:
             self.mode.addItem("USB serial (experimental)")
+        self.demo_model = combo(list(BOARDS))
+        self.demo_model.setAccessibleName("Simulated board")
         self.devices = W.QComboBox()
         self.devices.setMinimumWidth(320)
         self.devices.setSizeAdjustPolicy(
@@ -102,6 +106,7 @@ class Window(W.QMainWindow):
         row(
             layout,
             self.mode,
+            self.demo_model,
             self.devices,
             self.scan,
             self.host,
@@ -235,7 +240,7 @@ class Window(W.QMainWindow):
         layout = self.page("Instrument")
         self.group = combo(list(GROUPS))
         self.read_settings = button(
-            "Read group from T3", lambda: self.run(self.load_settings)
+            "Read group from meter", lambda: self.run(self.load_settings)
         )
         row(
             layout,
@@ -297,10 +302,11 @@ class Window(W.QMainWindow):
         row(layout, self.command, self.send)
 
     def mode_changed(self):
+        self.demo_model.setVisible(self.mode.currentIndex() == 2)
         usb = self.mode.currentIndex() == 3
         self.devices.clear()
         self.devices.setPlaceholderText(
-            "Select a USB SCPI bridge" if usb else "Scan for a nearby T3"
+            "Select a USB SCPI bridge" if usb else "Scan for a nearby meter"
         )
         for widget in (self.devices, self.scan):
             widget.setVisible(self.mode.currentIndex() in (0, 3))
@@ -319,7 +325,14 @@ class Window(W.QMainWindow):
         self.sensor_errors.clear()
         self.sensors.retry.setEnabled(False)
         self.sensors.show_readings({}, [])
-        for widget in (self.mode, self.devices, self.scan, self.host, self.port):
+        for widget in (
+            self.mode,
+            self.demo_model,
+            self.devices,
+            self.scan,
+            self.host,
+            self.port,
+        ):
             widget.setEnabled(not online)
         for widget in (
             self.record,
@@ -400,7 +413,7 @@ class Window(W.QMainWindow):
             match self.mode.currentIndex():
                 case 0:
                     if not self.devices.currentData():
-                        raise ValueError("Scan and select a T3 first.")
+                        raise ValueError("Scan and select a meter first.")
                     link = Nordic(self.devices.currentData())
                 case 1:
                     if not self.host.text().strip():
@@ -413,28 +426,31 @@ class Window(W.QMainWindow):
                     if not await self.tools.confirm(
                         "Open USB serial port",
                         f"Open {selected.device} at 115200 baud and send the *IDN? query? "
-                        "Only proceed with a known T3 SCPI bridge or compatible firmware. "
+                        "Only proceed with a known ATORCH SCPI bridge or compatible firmware. "
                         "Opening a serial port can reset unrelated devices. A non-isolated USB connection can distort current readings.",
                     ):
                         return
                     link = UsbSerial(selected)
                 case _:
-                    link = Demo()
+                    link = Demo(BOARDS[self.demo_model.currentText()])
             session = Session(link)
             meter = T3(session)
             async with asyncio.timeout(20):
                 await link.open()
                 identity = await meter.identify()
+            self.board_name = meter.board.name
             self.status.setText(identity)
             self.connection_state("Simulator" if isinstance(link, Demo) else "Live")
             self.output.appendPlainText("Connected • " + identity)
             self.graphs.clear()
+            self.graphs.set_board(meter.board)
             self.tools.connected()
             self.start = time.monotonic()
             self.message.setText(
                 "Signed current as reported by the meter  ·  No automatic zero or polarity correction"
             )
             self.meter = meter
+            self.advanced.update_target()
             self.run(self.poll)
         finally:
             if not self.meter:
@@ -527,7 +543,7 @@ class Window(W.QMainWindow):
             raise ValueError("No samples in this time range.")
         image = self.graphs.panel.grab() if kind == "png" else None
         path = await self.destination(
-            datetime.now().strftime("T3-view-%Y%m%d-%H%M%S.") + kind
+            datetime.now().strftime(f"{self.board_name}-view-%Y%m%d-%H%M%S.") + kind
         )
         if path:
             if image is not None:
@@ -579,7 +595,9 @@ class Window(W.QMainWindow):
             self.run(self.start_record)
 
     async def start_record(self):
-        path = await self.destination(datetime.now().strftime("T3-%Y%m%d-%H%M%S.csv"))
+        path = await self.destination(
+            datetime.now().strftime(f"{self.board_name}-%Y%m%d-%H%M%S.csv")
+        )
         if path:
             try:
                 self.recording = path.open("x", encoding="utf8", newline="")
@@ -850,7 +868,9 @@ def main():
     asyncio.set_event_loop(loop)
     window = Window()
     window.show()
-    if "--demo" in sys.argv:
+    if "--demo" in sys.argv or "--demo-xt369p" in sys.argv:
+        if "--demo-xt369p" in sys.argv:
+            window.demo_model.setCurrentText("XT369P")
         window.mode.setCurrentIndex(2)
         QTimer.singleShot(0, window.connect_button.click)
     with loop:

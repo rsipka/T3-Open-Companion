@@ -31,7 +31,7 @@ class Advanced:
         self.editors = {}
         self.audio = self.panel(
             "Audio",
-            "Direct BLE only • Enable the microphone in Instrument and switch on REC ARM on the T3. Record only with consent. The simulator produces silence.",
+            "Direct BLE only • Enable the microphone in Instrument and switch on REC ARM on the meter. Record only with consent. The simulator produces silence.",
         )
         self.mode = W.QComboBox()
         self.mode.addItems(["ONESHOT", "STREAM"])
@@ -110,7 +110,7 @@ class Advanced:
 
         panel = self.panel(
             "Firmware",
-            "Use only a trusted AC707N T3O1 package. Verify the SHA-256 with the publisher. Keep stable power and a recovery backup. Staging stops peripherals. Installation rewrites flash and reboots the T3.",
+            "Use only a trusted AC707N T3O1 package. Verify the SHA-256 with the publisher. Keep stable power and a recovery backup. Staging stops peripherals. Installation rewrites flash and reboots the meter. XT369P recovery is unverified.",
         )
         line = self.row(panel)
         self.check = self.add(line, "Read status", self.ota_status)
@@ -120,7 +120,7 @@ class Advanced:
         self.package = plain("No package selected")
         panel.addWidget(self.package)
         self.ota_info = plain(
-            "Use OTA ARM on the T3. Diagnostic unlock must be off. Logs are never cleared to make space."
+            "Use OTA ARM on the meter. Diagnostic unlock must be off. Logs are never cleared to make space."
         )
         panel.addWidget(self.ota_info)
         line = self.row(panel)
@@ -265,7 +265,7 @@ class Advanced:
         )
         rate = await capture.ready(self.query)
         capture.check_size(rate, codec, ms, mode)
-        path = await self.w.destination("T3-audio.wav")
+        path = await self.w.destination(f"{self.w.board_name}-audio.wav")
         duration = f"{ms} ms" if mode == "ONESHOT" else "until Stop or 300 seconds"
         if not path or not await self.w.tools.confirm(
             "Record microphone",
@@ -312,7 +312,7 @@ class Advanced:
         if not data:
             raise ValueError("Read a snapshot first.")
         path = await self.w.destination(
-            "T3-"
+            f"{self.w.board_name}-"
             + ("calibration" if commands is cal.REPORT else "diagnostics")
             + ".json"
         )
@@ -353,6 +353,21 @@ class Advanced:
         await self.report(cal.REPORT)
         return result
 
+    def update_target(self):
+        board = self.w.meter.board if self.w.meter else None
+        mismatch = board and self.image and self.image.model != board.name
+        reason = (
+            f"{self.image.model} firmware cannot be used on {board.name}."
+            if mismatch
+            else ""
+        )
+        for button in (self.stage, self.verify, self.install):
+            button.setEnabled(bool(board and self.image and not mismatch))
+            button.setToolTip(reason)
+        if mismatch:
+            self.result.setText(reason)
+        return reason
+
     async def open_package(self):
         dialog = W.QFileDialog(self.w, "Inspect T3O1 package")
         dialog.setOption(W.QFileDialog.DontUseNativeDialog)
@@ -360,12 +375,16 @@ class Advanced:
         if await self.w.dialog(dialog):
             path = Path(dialog.selectedFiles()[0])
             self.image = None
+            self.update_target()
             self.package.setText("No valid package selected")
             self.image = await asyncio.to_thread(fw.load, path)
             self.package.setText(
-                f"{path.name}  ·  {len(self.image.raw):,} bytes  ·  app {self.image.length:,} bytes\nSHA-256  {self.image.digest}"
+                f"{self.image.model}  ·  {path.name}  ·  {len(self.image.raw):,} bytes  ·  app {self.image.length:,} bytes\nSHA-256  {self.image.digest}"
             )
-            return "Package integrity checked. Publisher authenticity requires independent verification."
+            return (
+                self.update_target()
+                or "Package integrity checked. Publisher authenticity requires independent verification."
+            )
 
     async def ota_status(self):
         state, armed, n, total, crc, verified = fw.numbers(
@@ -380,13 +399,14 @@ class Advanced:
     def selected(self):
         if not self.image:
             raise ValueError("Inspect the trusted T3O1 package first.")
+        fw.check_model(self.w.status.text(), self.image)
         return self.image
 
     async def upload(self):
         image = self.selected()
         if not await self.typed(
             "Stage firmware",
-            f"Upload {len(image.raw):,} bytes to flash? This stops peripherals. It will not install or clear logs.\nSHA-256 {image.digest}",
+            f"Upload {image.model} firmware, {len(image.raw):,} bytes to flash? This stops peripherals. It will not install or clear logs.\nSHA-256 {image.digest}",
             "STAGE",
         ):
             return
@@ -429,7 +449,7 @@ class Advanced:
             )
         if not await self.typed(
             "Install firmware and reboot",
-            f"Permanent flash rewrite. A bad image or power loss can brick the meter. Confirm stable power, a recovery backup and a trusted publisher digest.\nSHA-256 {image.digest}",
+            f"Permanent {image.model} flash rewrite. A bad image or power loss can brick the meter. Confirm stable power, a recovery backup and a trusted publisher digest.\nSHA-256 {image.digest}",
             "INSTALL " + image.digest[:8],
         ):
             return
