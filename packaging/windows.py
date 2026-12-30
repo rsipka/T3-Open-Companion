@@ -1,5 +1,6 @@
 """Build and smoke-test the portable Windows x64 ZIP from the repository root."""
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -19,6 +20,8 @@ def main():
         raise SystemExit("Use 64-bit Python on x64 Windows.")
     out = Path("dist/windows").resolve()
     out.mkdir(parents=True, exist_ok=True)
+    manifest = out / "SHA256SUMS.windows"
+    manifest.unlink(missing_ok=True)
     name = "T3-Companion"
     subprocess.run(
         [
@@ -56,6 +59,11 @@ def main():
                 timeout=60,
                 env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
             )
+    with open(archive, "rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    manifest.write_text(
+        f"{digest}  {Path(archive).name}\n", encoding="ascii", newline="\n"
+    )
     print(archive)
 
 
