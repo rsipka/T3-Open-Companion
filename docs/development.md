@@ -17,7 +17,7 @@ ruff format --check companion tests
 
 Tests use a local TCP listener, mocked Bleak and the offscreen Qt application. No physical meter is required. The UI test drives the module entry point, including save dialogs, display readback and switching between T3 and XT369P. For manual checks use `--demo` and `--demo-xt369p`.
 
-`companion/transport.py` provides a serialized SCPI session over any async link with open, send, close and a line reader. NUS uses 20-byte writes without response to RX and reassembles TX notifications through LF. TCP and experimental USB serial use the same framing. Replies can span many chunks, up to 64 KiB of ASCII payload per line excluding LF or CRLF. Longer replies close the session to prevent stale data from reaching a later query. A timeout retires the stream to prevent late replies from being assigned to later commands. `t3.py` owns instrument-specific parsing and commands. Add a profile with its own identification, sample schema and operations, then select that profile and adapt the dashboard metrics in `ui.py`. The current UI intentionally expects a T3.
+`companion/transport.py` provides a serialized SCPI session over any async link with open, send, close and a line reader. NUS uses 20-byte writes without response to RX and reassembles TX notifications through LF. TCP and experimental USB serial use the same framing. Replies can span many chunks, up to 64 KiB of ASCII payload per line excluding LF or CRLF. Longer replies close the session to prevent stale data from reaching a later query. A timeout retires the stream to prevent late replies from being assigned to later commands. `t3.py` owns instrument-specific parsing and commands. Add a profile with its own identification, sample schema and operations, then select that profile and adapt the dashboard metrics in `ui.py`. The supported board identities and capabilities live in `companion/models.py`.
 
 Protocol checked against [command reference](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/scpi/command-reference.md), [Pi guide](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/scpi/pi-gateway.md), [SCPI handlers](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/proto/t3_scpi.c), [filesystem](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/core/t3_fs.c) and [gateway source](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/gateway/pi/t3-ble-gateway.py) at commit `9f1f123797fb877258899a6f37b75e35372ca757`. The optional sensor queries and parsers are in `companion/measurements.py`. The client uses `FETCh?`, `MMEM:CAT?` and `MMEM:DATA:HEX?` (up to 96 bytes per read).
 
@@ -31,3 +31,37 @@ pyinstaller --clean --windowed --onedir --name T3-Companion --collect-submodules
 ```
 
 Keep the entire output folder together. On Linux launch `dist/T3-Companion/T3-Companion --demo`. On Windows run `dist\T3-Companion\T3-Companion.exe --demo`. On macOS add `info_plist={"NSBluetoothAlwaysUsageDescription": "Connect to your ATORCH meter."}` to the generated spec's BUNDLE arguments, rebuild with `pyinstaller T3-Companion.spec`, and test the .app. Before distribution review bundled dependency licenses, sign the builds and notarize on macOS. Verify permissions, discovery, disconnect and file saving on each target. Only Linux has been exercised locally.
+
+## Linux packages
+
+The [Linux workflow](../.github/workflows/linux.yml) runs on pull requests, pushes to `main`, tags beginning with `v` and manual dispatch. The runner tests the application, freezes it once and packages the same files four ways. It uploads the four packages and `SHA256SUMS` together for 14 days after all checks pass. The workflow has read-only repository permissions and creates no releases.
+
+### Reproduce locally
+
+Use an x86-64 Ubuntu 24.04 or Mint 22 machine. Install the system packages listed in the workflow's **Install build tools** step. The build downloads a pinned AppImage runtime on first use and verifies its SHA-256. Run from the repository root with the project virtual environment activated.
+
+```sh
+python -m pip install -e '.[dev,package]'
+python -m pip check
+python -m pytest -q
+packaging/linux/freeze.sh
+packaging/linux/package.sh
+packaging/linux/check.sh
+```
+
+The generated files are under `dist/linux/`. Build scripts replace files for the current version and update the checksum list. The standalone development bundle in `dist/T3-Companion/` stays separate. Use a clean build machine for distributable binaries. A newer host may introduce newer system library requirements.
+
+The checks extract AppImage, DEB and RPM, and install Flatpak into a disposable user repository. Each launcher must report the expected version and show a signed XT369P simulator reading before exiting. No meter is needed. With `org.freedesktop.Platform//25.08` installed **system-wide**, run `packaging/linux/check.sh --sandbox` to also launch the T3 simulator through Flatpak. CI uses the default checks. Native package installation, real Bluetooth and display integration need separate testing.
+
+### Try an artifact
+
+Unzip the Actions artifact, change into its directory and run `sha256sum -c SHA256SUMS`. These are unsigned test builds. Verify that you trust the source before installation. Checksums only detect corruption. Review project and bundled dependency licenses before publishing releases.
+
+| Format | Target and usage |
+| --- | --- |
+| AppImage | Linux x86-64, built on glibc 2.39. After ZIP extraction run `chmod +x *.AppImage`, then launch the file. If FUSE is unavailable, pass `--appimage-extract-and-run`. |
+| DEB | Ubuntu 24.04 or compatible. Install with `sudo apt install ./t3-companion_*.deb`. |
+| RPM | Fedora-compatible system with glibc 2.39 or newer. Install with `sudo dnf install ./t3-companion-*.rpm`. |
+| Flatpak | Run `flatpak install --user --bundle ./t3-companion-*.flatpak`, then `flatpak run io.github.rsipka.T3Companion`. The bundle references Flathub for the Freedesktop 25.08 runtime. |
+
+The DEB and RPM install `t3-companion` and a desktop entry. The Flatpak allows network access for TCP, BlueZ over system D-Bus for BLE, and Documents and Downloads for file dialogs. The sandbox grants no general USB serial access. Use a native build for experimental serial bridges.

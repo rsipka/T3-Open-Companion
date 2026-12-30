@@ -1,0 +1,26 @@
+Name: t3-companion
+Version: %{app_version}
+Release: 1
+Summary: Desktop measurement and logging for ATORCH T3 and XT369P meters
+License: LicenseRef-Unspecified
+URL: https://github.com/rsipka/T3-Open-Companion
+ExclusiveArch: x86_64
+# PyInstaller supplies private libraries. Don't strip or advertise them to RPM.
+AutoReqProv: no
+%global __os_install_post %{nil}
+%global debug_package %{nil}
+Requires: glibc >= 2.39, libglvnd-glx, libglvnd-egl, dbus-libs, libxkbcommon-x11, libX11-xcb, xcb-util-cursor, xcb-util-wm, xcb-util-keysyms, libxcb, fontconfig, glib2
+Recommends: bluez
+
+%description
+Plot and save readings from ATORCH meters running open SCPI firmware.
+
+%install
+mkdir -p "%{buildroot}"
+cp -a "$T3_PREFIX" "%{buildroot}/usr"
+
+%files
+/usr/lib/t3-companion
+/usr/bin/t3-companion
+/usr/share/applications/io.github.rsipka.T3Companion.desktop
+/usr/share/icons/hicolor/96x96/apps/io.github.rsipka.T3Companion.png

@@ -1,0 +1,51 @@
+name: Linux packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv rpm rpm2cpio cpio squashfs-tools \
+            desktop-file-utils flatpak shellcheck libgl1 libegl1 libdbus-1-3 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+            libxcb-shape0 libxcb-xinerama0 libx11-xcb1 libfontconfig1 libglib2.0-0t64
+          /usr/bin/python3 -m venv .venv
+          .venv/bin/python -m pip install -e '.[dev,package]'
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Test application
+        run: |
+          shellcheck packaging/linux/*.sh
+          python -m pip check
+          python -m pytest -q
+      - name: Freeze desktop app
+        run: packaging/linux/freeze.sh
+      - name: Build AppImage, DEB, RPM and Flatpak
+        run: packaging/linux/package.sh
+      - name: Verify checksums and run each extracted simulator
+        run: packaging/linux/check.sh
+      - name: Upload Linux x86-64 packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-companion-linux-x86_64
+          path: dist/linux/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

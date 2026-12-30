@@ -12,6 +12,8 @@ Plot live power measurements, compare sensor readings and save sessions from an 
 
 ## Quick start
 
+For Linux x86-64, see [AppImage, DEB, RPM and Flatpak builds](docs/development.md#linux-packages) for installation and local verification.
+
 Use the simulator to explore the app without a meter. You'll need Git, a desktop session and Python 3.11 or 3.12.
 
 ```sh

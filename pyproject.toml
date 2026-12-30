@@ -19,5 +19,8 @@ t3-companion = "companion.ui:main"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
+[tool.setuptools]
+packages = ["companion"]
+
 [tool.setuptools.dynamic]
 version = {attr = "companion.__version__"}

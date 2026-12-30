@@ -854,6 +854,19 @@ class Window(W.QMainWindow):
         self.close()
 
 
+async def smoke_test(window):
+    """Exercise the packaged Qt event loop and simulator without hardware."""
+    try:
+        async with asyncio.timeout(15):
+            while not window.graphs.history:
+                await asyncio.sleep(0.05)
+            if not window.values["amps"].text().startswith("-"):
+                raise RuntimeError("Missing simulator current reading")
+    finally:
+        window.close()
+        await window.done.wait()
+
+
 def main():
     if "--version" in sys.argv:
         if sys.stdout is not None:
@@ -868,10 +881,11 @@ def main():
     asyncio.set_event_loop(loop)
     window = Window()
     window.show()
-    if "--demo" in sys.argv or "--demo-xt369p" in sys.argv:
+    smoke = "--smoke-test" in sys.argv
+    if smoke or "--demo" in sys.argv or "--demo-xt369p" in sys.argv:
         if "--demo-xt369p" in sys.argv:
             window.demo_model.setCurrentText("XT369P")
         window.mode.setCurrentIndex(2)
         QTimer.singleShot(0, window.connect_button.click)
     with loop:
-        loop.run_until_complete(window.done.wait())
+        loop.run_until_complete(smoke_test(window) if smoke else window.done.wait())
