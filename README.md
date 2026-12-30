@@ -112,4 +112,4 @@ The Linux bundle and offscreen desktop workflows have been tested locally. The W
 
 ## License
 
-T3 Open Companion is licensed under the [GNU Affero General Public License, version 3 or later](LICENSE) (`AGPL-3.0-or-later`). Third-party components retain their own licenses.
+T3 Open Companion is licensed under the [GNU Affero General Public License, version 3 or later](LICENSE) (`AGPL-3.0-or-later`). Third-party components retain their own licenses. In Linux and Windows packages, look for `THIRD-PARTY-NOTICES/INDEX.txt` beside the application executable. Linux packages place it under `lib/t3-companion/` in the installation prefix.

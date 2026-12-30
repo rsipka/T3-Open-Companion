@@ -6,6 +6,7 @@ app_name=$(python -c 'from companion import APP_NAME; print(APP_NAME)')
 base=t3-companion-$version-x86_64
 out="$PWD/dist/linux/$version"
 license="$PWD/LICENSE"
+project=$PWD
 (cd "$out" && sha256sum -c SHA256SUMS)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -15,6 +16,8 @@ unset PYTHONPATH
 smoke() {
     echo "Testing $1"
     cmp "$license" "$(dirname "$(readlink -f "$1")")/../share/doc/t3-companion/copyright"
+    python "$project/packaging/third_party.py" verify "$project/build/linux/work/T3-Companion" \
+        "$(dirname "$(readlink -f "$1")")/../lib/t3-companion"
     [[ $("$1" --version) == "$app_name $version" ]]
     timeout 30 "$1" --demo-xt369p --smoke-test
 }

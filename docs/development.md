@@ -40,6 +40,12 @@ On Windows x64 with Python 3.12 and the project environment activated, run `pyth
 
 To publish, review the licenses and successful build results, then push a tag matching `v` plus the exact version in `companion/__init__.py`. Only a tag push can run the release job with repository write access. Both platform jobs must succeed. The job checks the tag still points to the built commit, verifies that the Linux and Windows build manifests match exactly the four expected Linux packages and one Windows ZIP respectively, and creates a GitHub Release with generated notes, four Linux packages, the Windows ZIP and a combined `SHA256SUMS`. These unsigned release downloads persist independently of CI artifacts. Existing releases are never overwritten.
 
+### Third-party notices
+
+Use the packaging scripts for redistribution. The bare PyInstaller command above produces a development build. The scripts use PyInstaller's PYZ and COLLECT records to match frozen files to installed wheel metadata, including transitive dependencies. On Linux, they also resolve system libraries with `dpkg-query` and include the corresponding package copyright files. Keep the build records and the same virtual environment through the smoke tests. Every extracted package must match the generated notices byte for byte.
+
+Review `THIRD-PARTY-NOTICES/INDEX.txt`, the per-wheel native file lists and the [supplemental notice sources](../packaging/notices/README.md) before tagging. Packaging uses Qt 6.12 to match the attribution set. Refresh those texts when changing Qt series. Check the Windows runtime DLL inventory and redistribution terms on the Windows runner. The checks verify notice inclusion. Source availability, relinking requirements and the terms for redistributing runtime binaries still need release review.
+
 ## Linux packages
 
 ### Reproduce locally

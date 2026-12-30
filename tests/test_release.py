@@ -3,6 +3,7 @@
 import hashlib
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -95,9 +96,13 @@ if [ "$1" = api ]; then echo test-sha; else printf '%s\\n' "$@" > published; fi
     assert sums.read_text().splitlines() == expected
 
 
-@pytest.mark.parametrize("fail_second", [False, True])
-def test_windows_manifest_after_smoke_tests(tmp_path, monkeypatch, fail_second):
+@pytest.mark.parametrize("failure", [None, "simulator", "notice"])
+def test_windows_manifest_after_smoke_tests(tmp_path, monkeypatch, failure):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
     main = runpy.run_path(str(SCRIPT.with_name("windows.py")))["main"]
+    monkeypatch.setattr(
+        main.__globals__["third_party"], "collect", lambda _: {"bleak/LICENSE": b"test"}
+    )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PROCESSOR_ARCHITECTURE", "AMD64")
     main.__globals__["sys"] = SimpleNamespace(
@@ -118,11 +123,25 @@ def test_windows_manifest_after_smoke_tests(tmp_path, monkeypatch, fail_second):
             return
         assert Path(args[0]).is_file() and args[2] == "--smoke-test"
         models.append(args[1])
-        if fail_second and len(models) == 2:
+        if failure == "simulator" and len(models) == 2:
             raise subprocess.CalledProcessError(1, args)
 
     main.__globals__["subprocess"] = SimpleNamespace(run=run)
-    if fail_second:
+    if failure == "notice":
+        unpack = shutil.unpack_archive
+
+        def corrupt(archive, tmp):
+            unpack(archive, tmp)
+            (Path(tmp) / app.name / "THIRD-PARTY-NOTICES/bleak/LICENSE").write_bytes(
+                b"bad"
+            )
+
+        monkeypatch.setattr(shutil, "unpack_archive", corrupt)
+        with pytest.raises(ValueError, match="Incorrect third-party notice"):
+            main()
+        assert not manifest.exists() and not models
+        return
+    if failure == "simulator":
         with pytest.raises(subprocess.CalledProcessError):
             main()
         assert not manifest.exists()
@@ -132,3 +151,39 @@ def test_windows_manifest_after_smoke_tests(tmp_path, monkeypatch, fail_second):
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         assert manifest.read_bytes() == f"{digest}  {archive.name}\n".encode()
     assert models == ["--demo", "--demo-xt369p"]
+
+
+def test_wheel_missing_license(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    from importlib.metadata import PathDistribution
+
+    import third_party
+
+    metadata = tmp_path / "pyqtgraph-1.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: pyqtgraph\nVersion: 1\n")
+    (tmp_path / "module.py").touch()
+    (metadata / "RECORD").write_text("module.py,,\nCC-BY license.txt,,\n")
+    (tmp_path / "CC-BY license.txt").write_text("data only")
+    monkeypatch.setattr(
+        third_party, "distributions", lambda: [PathDistribution(metadata)]
+    )
+    with pytest.raises(
+        ValueError, match="No license for bundled distribution pyqtgraph"
+    ):
+        third_party.wheel_notices({tmp_path / "module.py"}, {})
+
+
+def test_build_inventory(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import third_party
+
+    module = tmp_path / "site-packages/bleak/__init__.py"
+    lib = tmp_path / "libfoo.so"
+    (tmp_path / "PYZ-00.toc").write_text(
+        repr(("archive", [("bleak", str(module), "PYMODULE")]))
+    )
+    (tmp_path / "COLLECT-00.toc").write_text(
+        repr(([("libfoo", str(lib), "BINARY"), ("alias", "libfoo", "SYMLINK")],))
+    )
+    assert third_party.build_inputs(tmp_path) == ({module}, {"libfoo": lib.resolve()})
