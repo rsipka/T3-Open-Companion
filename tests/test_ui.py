@@ -586,6 +586,7 @@ def test_entry_point(monkeypatch, tmp_path):
                         advanced.selected()
                 window.connect_button.click()
                 await until(window.mode.isEnabled)
+            await exercise_recovery(window, monkeypatch, tmp_path, until, save_as)
             checks.append(True)
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)
@@ -603,3 +604,108 @@ def test_entry_point(monkeypatch, tmp_path):
     if checks and isinstance(checks[0], Exception):
         raise checks[0]
     assert checks == [True]
+
+
+async def exercise_recovery(window, monkeypatch, tmp_path, until, save_as):
+    from types import SimpleNamespace
+
+    address = "01:02:03:04:05:06"
+    stale = SimpleNamespace(address=address)
+    scans = []
+    links = []
+    lost = False
+    mismatch = False
+    block = False
+    scanning = asyncio.Event()
+
+    async def find(target):
+        assert target == address
+        scans.append(target)
+        if len(scans) == 2:
+            raise ConnectionError("out of range")
+        if block:
+            scanning.set()
+            await asyncio.Event().wait()
+        return SimpleNamespace(address=address)
+
+    class Link(ui.Demo):
+        def __init__(self, device):
+            assert device is not stale
+            super().__init__()
+            self.commands = []
+            links.append(self)
+
+        async def send(self, data):
+            nonlocal lost
+            self.commands.append(data)
+            if lost:
+                lost = False
+                raise ConnectionError("radio lost")
+            if mismatch and data == b"*IDN?\n":
+                self.reader.feed_data(b"ATORCH,T3,OTHER,0.6.1-demo\n")
+                return
+            await super().send(data)
+
+    monkeypatch.setattr(ui, "Nordic", Link)
+    monkeypatch.setattr(ui, "rediscover", find)
+    monkeypatch.setattr(ui, "RETRY_DELAYS", (0.01, 0.02))
+    window.mode.setCurrentIndex(0)
+    window.devices.addItem("T3", stale)
+    window.devices.setCurrentIndex(0)
+    window.rate.setCurrentIndex(0)
+    window.tabs.setCurrentIndex(0)
+    window.connect_button.click()
+    await until(lambda: window.meter and window.graphs.history)
+    window.record.click()
+    await save_as("recovery.csv")
+    await until(lambda: window.recording and window.rows)
+    start, recording = window.start, window.recording
+    first = window.graphs.history[0]
+    lost = True
+    await until(lambda: len(links) == 2 and window.meter and window.rows >= 3)
+    await until(lambda: window.graphs.history[-1][1].volts is not None)
+    assert window.start == start and window.recording is recording
+    assert window.graphs.history[0] == first
+    assert len(scans) == 3
+    assert "out of range" in window.output.toPlainText()
+    assert "radio lost" in window.output.toPlainText()
+    assert "Reconnected" in window.output.toPlainText()
+    assert links[0].reader.at_eof()
+    history = list(window.graphs.history)
+    gap = next(
+        i for i, (_, s) in enumerate(history) if s.current_polarity == "DISCONNECTED"
+    )
+    assert math.isnan(window.graphs.traces[0].values[gap])
+    assert history[gap - 1][0] < history[gap][0] < history[gap + 1][0]
+    assert links[1].commands[0] == b"*IDN?\n"
+    assert all(b"?" in cmd for cmd in links[1].commands)
+    mismatch = lost = True
+    await until(window.mode.isEnabled)
+    assert window.meter is None and recording.closed
+    assert "Identity changed" in window.message.text()
+    assert links[-1].commands == [b"*IDN?\n"] and links[-1].reader.at_eof()
+    assert window.devices.currentIndex() == -1
+    with (tmp_path / "recovery.csv").open() as stream:
+        samples = list(csv.DictReader(stream))
+    assert sum(s["current_polarity"] == "DISCONNECTED" for s in samples) == 2
+    assert samples[0]["volts"] and samples[-2]["volts"]
+    assert samples[-1]["volts"] == ""
+    mismatch = False
+    window.devices.setCurrentIndex(0)
+    window.connect_button.click()
+    await until(lambda: window.meter)
+    block = lost = True
+    await until(scanning.is_set)
+    assert not window.send.isEnabled() and not window.mode.isEnabled()
+    window.connect_button.click()
+    await until(window.mode.isEnabled)
+    assert window.meter is None and not window.recovery
+    assert "cancelled" in window.message.text()
+    block = False
+    window.auto_reconnect.setChecked(False)
+    window.connect_button.click()
+    await until(lambda: window.meter)
+    count = len(scans)
+    lost = True
+    await until(window.mode.isEnabled)
+    assert len(scans) == count

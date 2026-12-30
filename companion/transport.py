@@ -27,6 +27,14 @@ async def discover():
     ]
 
 
+async def rediscover(address):
+    # A previous scan's BlueZ object can disappear even with a stable address.
+    device = await BleakScanner.find_device_by_address(address, timeout=5)
+    if device is None or device.address.casefold() != address.casefold():
+        raise ConnectionError(f"Meter {address} not seen during scan")
+    return device
+
+
 def encode(command, query=True):
     if not re.fullmatch(r"[ -~]{1,256}", command) or ";" in command:
         raise ValueError("Use one printable ASCII command, up to 256 characters.")
@@ -69,6 +77,9 @@ class Session:
         self.lock = asyncio.Lock()
         self.timeout = timeout
         self.closed = False
+        self._closing = None
+        self.terminal = False
+        self.failure = None
 
     def check_connection(self):
         # A cycle with all queries paused still needs to notice EOF.
@@ -76,10 +87,16 @@ class Session:
             raise ConnectionError("Connection lost")
 
     async def close(self):
-        if not self.closed:
+        # A failed query and the poller may both see the loss. Finish the
+        # original teardown before opening another client for this address.
+        if self._closing is None:
             self.closed = True
-            with suppress(Exception):
-                await asyncio.wait_for(self.link.close(), 4)
+            self._closing = asyncio.create_task(self._close_link())
+        await asyncio.shield(self._closing)
+
+    async def _close_link(self):
+        with suppress(Exception):
+            await asyncio.wait_for(self.link.close(), 4)
 
     async def query(self, command, *, write=None, timeout=None):
         # Keep a setter and its verification together. Never replay a failed request.
@@ -97,6 +114,7 @@ class Session:
         async with self.lock:
             check_identity(await self._exchange("*IDN?", None))
             check(await self._exchange(status, None))
+            self.terminal = True
             try:
                 async with asyncio.timeout(self.timeout):
                     await self.link.send(encode(command, False))
@@ -128,7 +146,15 @@ class Session:
                 if reply == "Port already in use":
                     raise ConnectionError("Gateway is in use by another client")
                 return reply
-        except BaseException:
+        except BaseException as exc:
+            header = command.split()[0]
+            self.failure = (
+                f"{header} timed out after {self.timeout if timeout is None else timeout:g} s"
+                if isinstance(exc, TimeoutError)
+                else f"{header} • {str(exc) or type(exc).__name__}"
+            )
+            if setter:
+                self.failure += " • Write outcome unknown. Read back before retrying."
             # After a timeout even a complete late line is unsafe to reuse.
             await self.close()
             raise

@@ -2,7 +2,7 @@
 
 Plot live power measurements, compare sensor readings and save sessions from an ATORCH T3 running [open firmware v0.6.1](https://github.com/ksstech/ate-atorch-t3-open/tree/v0.6.1) or an XT369P running the experimental `feat/xt369p-support` firmware. Companion runs locally. Direct Bluetooth needs no account, internet connection or gateway.
 
-**Companion v0.7.3** · Python 3.11–3.12 · Linux, Windows and macOS
+**Companion v0.7.4** · Python 3.11–3.12 · Linux, Windows and macOS
 
 [Quick start](#quick-start) · [Connect a meter](#connect-a-meter) · [User guide](docs/guide.md) · [Advanced tools](docs/advanced.md) · [Build and test](docs/development.md)
 
@@ -105,7 +105,7 @@ For XT369P, use direct BLE first. The branch's Pi gateway still expects a T3 ide
 
 - **No Bluetooth results?** Check Bluetooth permissions and disconnect any phone or gateway using the meter.
 - **Missing readings?** Gaps indicate unavailable samples. Check the sensor and select **Sensors → Retry unavailable**. Independent sensors can keep running during an electrical fault.
-- **Lost connection?** Reconnect manually. After an interrupted write, read back the device state before repeating the action.
+- **Lost connection?** Direct Bluetooth [reconnects automatically](docs/guide.md#bluetooth-recovery) to the same address and identity. The SCPI console shows timestamped failures. TCP and USB require a manual reconnect. After an interrupted write, read back the device state before repeating the action.
 - **Export refused?** Choose an unused filename on a local filesystem. Backup publication must be flushed successfully before erasure.
 
 The Linux bundle and offscreen desktop workflows have been tested locally. The Windows CI job tests both simulators. Physical hardware, macOS packaging, calibration and OTA installation still need verification. See [development and packaging](docs/development.md) for tests, build commands and protocol references.

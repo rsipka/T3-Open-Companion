@@ -195,3 +195,64 @@ async def test_idle_push_input_is_bounded():
     for _ in range(40):
         reader.feed_data(b"X\n" * 2048)
     assert isinstance(reader.exception(), ConnectionError)
+
+
+async def test_rediscover_only_selected_address(monkeypatch):
+    from companion.transport import rediscover
+
+    fresh = MagicMock(address="AA:BB")
+    scan = AsyncMock(side_effect=[None, MagicMock(address="AA:CC"), fresh])
+    monkeypatch.setattr("companion.transport.BleakScanner.find_device_by_address", scan)
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            await rediscover("aa:bb")
+    assert await rediscover("aa:bb") is fresh
+    scan.assert_awaited_with("aa:bb", timeout=5)
+
+
+async def test_failed_write_diagnostic_and_no_replay():
+    link = AsyncMock()
+    link.reader = asyncio.StreamReader()
+    session = Session(link, timeout=0.01)
+    with pytest.raises(TimeoutError):
+        await session.query("SETTING?", write="SETTING 1")
+    assert "SETTING? timed out" in session.failure
+    assert "Write outcome unknown" in session.failure
+    with pytest.raises(ConnectionError):
+        await session.query("SETTING?")
+    assert [call.args[0] for call in link.send.await_args_list] == [
+        b"SETTING 1\n",
+        b"SETTING?\n",
+    ]
+
+
+async def test_reboot_marks_session_terminal():
+    link = AsyncMock()
+    link.reader = asyncio.StreamReader()
+    link.reader.feed_data(b"ID\nOK\n")
+    session = Session(link)
+    await session.final_write("STATUS?", lambda _: None, "REBOOT", lambda _: None)
+    assert session.terminal and session.closed
+
+
+async def test_cancelled_close_waits_for_original_link_cleanup():
+    link = AsyncMock()
+    session = Session(link)
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def close():
+        started.set()
+        await finish.wait()
+
+    link.close.side_effect = close
+    first = asyncio.create_task(session.close())
+    await started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.create_task(session.close())
+    await asyncio.sleep(0)
+    assert not second.done()
+    finish.set()
+    await second
+    link.close.assert_awaited_once()

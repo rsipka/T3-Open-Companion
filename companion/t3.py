@@ -125,6 +125,10 @@ def catalog(line):
 FETCH_DELAYS = (0, 0, 2, 4, 8, 16, 30, math.inf)
 
 
+class IdentityChanged(ValueError):
+    """Stop recovery before issuing any further queries to another meter."""
+
+
 class T3:
     def __init__(self, session):
         self.session = session
@@ -142,8 +146,12 @@ class T3:
     def electrical_paused(self):
         return math.isinf(self.next_fetch)
 
-    async def identify(self):
+    async def identify(self, expected=None):
         idn = await self.query("*IDN?")
+        if expected is not None and idn != expected:
+            raise IdentityChanged(
+                f"Identity changed from {expected!r} to {idn!r}. Scan and select the meter again."
+            )
         self.board = identify_model(idn)
         # Querying an unsupported header would enqueue a firmware error.
         headers = await self.query("SYST:HELP:HEADers?", timeout=12)

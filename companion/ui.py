@@ -21,9 +21,11 @@ from .models import BOARDS
 from .sensors import Sensors
 from .settings import GROUPS, NOTES, SETTINGS, SWITCH
 from .storage import publish
-from .t3 import CSV_FIELDS, ELECTRICAL, T3, Sample
-from .transport import Nordic, Session, Tcp, discover
+from .t3 import CSV_FIELDS, ELECTRICAL, T3, IdentityChanged, Sample
+from .transport import Nordic, Session, Tcp, discover, rediscover
 from .usb import UsbSerial, candidates
+
+RETRY_DELAYS = (1, 2, 4, 8, 16, 30)
 
 
 def row(parent, *items):
@@ -55,6 +57,8 @@ class Window(W.QMainWindow):
         self.setWindowIcon(theme.mark())
         self.resize(1160, 790)
         self.jobs = set()
+        self.recovery = None
+        self.ble_address = None
         self.meter = None
         self.board_name = "T3"
         self.recording = None
@@ -95,6 +99,11 @@ class Window(W.QMainWindow):
             W.QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
         self.scan = button("Scan", lambda: self.run(self.search))
+        self.auto_reconnect = W.QCheckBox("Auto-reconnect")
+        self.auto_reconnect.setChecked(True)
+        self.auto_reconnect.setToolTip(
+            "After a BLE interruption, find the same address and verify its identity before resuming measurements."
+        )
         self.host = W.QLineEdit()
         self.host.setPlaceholderText("Pi hostname or IP")
         self.port = W.QSpinBox()
@@ -109,6 +118,7 @@ class Window(W.QMainWindow):
             self.demo_model,
             self.devices,
             self.scan,
+            self.auto_reconnect,
             self.host,
             self.port,
             None,
@@ -152,6 +162,7 @@ class Window(W.QMainWindow):
         fg, bg = {
             "Live": ("#70e9c9", "#12342e"),
             "Offline": ("#b2c5d5", "#20303d"),
+            "Reconnecting": ("#ffd593", "#3d3224"),
             "Connecting": ("#ffd593", "#3d3224"),
             "Simulator": ("#c3b4ff", "#2b2744"),
         }[state]
@@ -309,6 +320,7 @@ class Window(W.QMainWindow):
         row(layout, self.command, self.send)
 
     def mode_changed(self):
+        self.auto_reconnect.setVisible(self.mode.currentIndex() == 0)
         self.demo_model.setVisible(self.mode.currentIndex() == 2)
         usb = self.mode.currentIndex() == 3
         self.devices.clear()
@@ -372,13 +384,27 @@ class Window(W.QMainWindow):
             self.jobs.add(task)
             task.add_done_callback(self.jobs.discard)
 
+    def connection_event(self, text):
+        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.output.appendPlainText(f"[{stamp}] {text}")
+
     async def guarded(self, func, *args):
         try:
             await func(*args)
         except Exception as exc:  # noqa: BLE001 - handle platform-specific BLE errors at the UI boundary
-            self.message.setText(str(exc) or type(exc).__name__)
+            reason = str(exc) or type(exc).__name__
+            self.message.setText(reason)
             if self.meter and (self.meter.session.closed or func == self.poll):
-                await self.disconnect()
+                session = self.meter.session
+                lost = session.closed or isinstance(
+                    exc, (ConnectionError, TimeoutError)
+                )
+                reason = session.failure or reason
+                self.connection_event(f"Disconnected • {reason}")
+                self.message.setText(reason)
+                await self.disconnect(retry=lost and not session.terminal)
+            elif func in (self.connect_meter, self.search):
+                self.connection_event(f"Connection failed • {reason}")
 
     async def search(self):
         self.scan.setEnabled(False)
@@ -408,10 +434,17 @@ class Window(W.QMainWindow):
 
     def toggle(self):
         self.connect_button.setEnabled(False)
+        if self.recovery:
+            self.recovery.cancel()
+            return
+        # A simultaneous radio error must not undo an explicit disconnect.
+        if self.meter:
+            self.ble_address = None
         self.run(self.disconnect if self.meter else self.connect_meter)
 
     async def connect_meter(self):
         session = None
+        self.ble_address = None
         self.controls(True)
         self.tabs.setEnabled(False)
         self.status.setText("")
@@ -421,7 +454,8 @@ class Window(W.QMainWindow):
                 case 0:
                     if not self.devices.currentData():
                         raise ValueError("Scan and select a meter first.")
-                    link = Nordic(self.devices.currentData())
+                    self.ble_address = self.devices.currentData().address
+                    link = await self.fresh_ble(self.ble_address)
                 case 1:
                     if not self.host.text().strip():
                         raise ValueError("Enter a gateway hostname.")
@@ -445,10 +479,14 @@ class Window(W.QMainWindow):
             async with asyncio.timeout(20):
                 await link.open()
                 identity = await meter.identify()
+            self.retries = 0
+            self.identity = identity
             self.board_name = meter.board.name
             self.status.setText(identity)
             self.connection_state("Simulator" if isinstance(link, Demo) else "Live")
-            self.output.appendPlainText("Connected • " + identity)
+            self.connection_event(
+                f"Connected • {self.ble_address or self.mode.currentText()} • {identity}"
+            )
             self.polarity_warning.hide()
             self.graphs.clear()
             self.graphs.set_board(meter.board)
@@ -469,7 +507,82 @@ class Window(W.QMainWindow):
             self.connect_button.setEnabled(True)
             self.tabs.setEnabled(True)
 
-    async def disconnect(self):
+    async def fresh_ble(self, address):
+        self.status.setText(f"Finding {address}")
+        async with asyncio.timeout(10):
+            device = await rediscover(address)
+        self.devices.setItemData(self.devices.currentIndex(), device)
+        return Nordic(device)
+
+    async def recover_ble(self, address, identity):
+        self.controls(False)
+        self.measurement_gap("DISCONNECTED")
+        self.connect_button.setEnabled(True)
+        self.auto_reconnect.setEnabled(False)
+        self.connection_state("Reconnecting")
+        self.connect_button.setText("Cancel retries")
+        for widget in (self.mode, self.scan, self.devices):
+            widget.setEnabled(False)
+        self.tabs.setEnabled(True)
+        self.record.setEnabled(self.recording is not None)
+        self.recovery = asyncio.current_task()
+        try:
+            while not self.closing:
+                delay = RETRY_DELAYS[min(self.retries, len(RETRY_DELAYS) - 1)]
+                self.retries += 1
+                attempt = self.retries
+                self.status.setText(f"Retry {attempt} in {delay} s")
+                self.message.setText(
+                    f"Waiting for {address} • See SCPI console for connection history"
+                )
+                await asyncio.sleep(delay)
+                session = None
+                try:
+                    link = await self.fresh_ble(address)
+                    session = Session(link)
+                    meter = T3(session)
+                    self.status.setText("Checking meter identity")
+                    async with asyncio.timeout(20):
+                        await link.open()
+                        await meter.identify(expected=identity)
+                    session.check_connection()
+                except IdentityChanged as exc:
+                    self.connection_event(str(exc))
+                    self.message.setText(str(exc))
+                    self.devices.setCurrentIndex(-1)
+                    return
+                except Exception as exc:  # noqa: BLE001 - platform BLE errors vary
+                    reason = str(exc) or type(exc).__name__
+                    self.connection_event(
+                        f"Retry {attempt} • {address} • {(session and session.failure) or reason}"
+                    )
+                    continue
+                else:
+                    if self.closing:
+                        return
+                    self.controls(True)
+                    self.status.setText(identity)
+                    self.connection_state("Live")
+                    self.meter = meter
+                    self.advanced.update_target()
+                    self.connection_event(f"Reconnected • {address} • {identity}")
+                    self.message.setText(
+                        "Measurements resumed • Check interrupted operations before retrying"
+                    )
+                    self.run(self.poll)
+                    return
+                finally:
+                    if session and not self.meter:
+                        await session.close()
+        except asyncio.CancelledError:
+            self.connection_event("Reconnection cancelled")
+            self.message.setText("Reconnection cancelled")
+            raise
+        finally:
+            self.recovery = None
+            self.auto_reconnect.setEnabled(True)
+
+    async def disconnect(self, *, retry=False):
         meter, self.meter = self.meter, None
         if not meter:
             return
@@ -481,15 +594,27 @@ class Window(W.QMainWindow):
             job.cancel()
         await asyncio.gather(*others, return_exceptions=True)
         await meter.session.close()
-        self.stop_record()
-        self.polarity_warning.hide()
-        self.controls(False)
-        self.tabs.setEnabled(True)
-        self.status.setText("Disconnected")
-        for label in self.values.values():
-            label.setText("—")
-        self.connect_button.setEnabled(True)
         self.disconnecting = False
+        try:
+            if (
+                retry
+                and self.ble_address
+                and self.auto_reconnect.isChecked()
+                and not self.closing
+            ):
+                await self.recover_ble(self.ble_address, self.identity)
+            elif not retry:
+                self.connection_event("Session ended")
+        finally:
+            if not self.meter:
+                self.stop_record()
+                self.polarity_warning.hide()
+                self.controls(False)
+                self.status.setText("Disconnected")
+                for label in self.values.values():
+                    label.setText("—")
+            self.tabs.setEnabled(True)
+            self.connect_button.setEnabled(True)
 
     def retry_unavailable(self):
         self.sensor_errors.clear()
@@ -507,6 +632,8 @@ class Window(W.QMainWindow):
             cycle = await self.meter.read_cycle(
                 self.sensors.enabled_groups(), channels, self.sensor_errors
             )
+            # A link which repeatedly drops on its first reading still backs off.
+            self.retries = 0
             unavailable = cycle.sample.volts is None
             if unavailable != electrical_fault:
                 self.message.setText(
@@ -531,7 +658,10 @@ class Window(W.QMainWindow):
         # Represent the interruption even on frozen plots and in an open PC CSV.
         self.sensors.show_readings({}, [])
         self.message.setText("Measurement polling paused for audio capture")
-        gap = Sample(*(None,) * len(ELECTRICAL), current_polarity="PAUSED")
+        self.measurement_gap("PAUSED")
+
+    def measurement_gap(self, reason):
+        gap = Sample(*(None,) * len(ELECTRICAL), current_polarity=reason)
         self.show_sample(
             gap,
             time.monotonic() - self.start,
@@ -563,6 +693,7 @@ class Window(W.QMainWindow):
                 self.record.setText(f"Stop CSV  •  {self.rows}")
             except OSError as exc:
                 self.message.setText(str(exc))
+                self.connection_event(f"CSV recording stopped • {exc}")
                 self.stop_record()
 
     async def export_graph(self, kind):
@@ -646,6 +777,8 @@ class Window(W.QMainWindow):
     def stop_record(self):
         if self.recording:
             file, self.recording = self.recording, None
+            if self.recovery:
+                self.record.setEnabled(False)
             self.record.setCheckable(False)
             self.record.setText("Record CSV…")
             try:
