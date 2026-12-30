@@ -12,6 +12,8 @@ Plot live power measurements, compare sensor readings and save sessions from an 
 
 ## Quick start
 
+[GitHub Releases](https://github.com/rsipka/T3-Open-Companion/releases) provides packages for tagged versions. On Windows x64, extract the entire portable ZIP and run `T3-Companion\T3-Companion.exe`. Keep the adjacent `_internal` folder. Python is bundled. Downloads are unsigned. Compare the package hash with `SHA256SUMS` before running it.
+
 For Linux x86-64, see [AppImage, DEB, RPM and Flatpak builds](docs/development.md#linux-packages) for installation and local verification.
 
 Use the simulator to explore the app without a meter. You'll need Git, a desktop session and Python 3.11 or 3.12.
@@ -92,4 +94,4 @@ For XT369P, use direct BLE first. The branch's Pi gateway still expects a T3 ide
 - **Lost connection?** Reconnect manually. After an interrupted write, read back the device state before repeating the action.
 - **Export refused?** Choose an unused filename on a local filesystem. Backup publication must be flushed successfully before erasure.
 
-The Linux bundle and offscreen desktop workflows have been tested locally. Windows and macOS builds, physical audio capture, calibration and OTA installation still need hardware verification. See [development and packaging](docs/development.md) for tests, build commands and protocol references.
+The Linux bundle and offscreen desktop workflows have been tested locally. The Windows CI job tests both simulators. Physical hardware, macOS packaging, calibration and OTA installation still need verification. See [development and packaging](docs/development.md) for tests, build commands and protocol references.

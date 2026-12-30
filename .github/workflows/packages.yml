@@ -1,0 +1,113 @@
+name: Desktop packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release version
+        id: version
+        run: |
+          version=$(python3 -c 'from companion import __version__; print(__version__)')
+          if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "Expected tag v$version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv rpm rpm2cpio cpio squashfs-tools \
+            desktop-file-utils flatpak shellcheck libgl1 libegl1 libdbus-1-3 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+            libxcb-shape0 libxcb-xinerama0 libx11-xcb1 libfontconfig1 libglib2.0-0t64
+          /usr/bin/python3 -m venv .venv
+          .venv/bin/python -m pip install -e '.[dev,package]'
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Test application
+        run: |
+          shellcheck packaging/linux/*.sh packaging/release.sh
+          python -m pip check
+          python -m pytest -q
+      - name: Freeze desktop app
+        run: packaging/linux/freeze.sh
+      - name: Build AppImage, DEB, RPM and Flatpak
+        run: packaging/linux/package.sh
+      - name: Verify checksums and run each extracted simulator
+        run: packaging/linux/check.sh
+      - name: Upload Linux x86-64 packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-companion-linux-x86_64
+          path: dist/linux/${{ steps.version.outputs.version }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install dependencies
+        run: python -m pip install -e ".[dev,package]"
+      - run: python -m pip check
+      - name: Test application
+        run: python -m pytest -q
+      - name: Build and test portable ZIP
+        run: python packaging/windows.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-companion-windows-x64
+          path: dist/windows/*.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: t3-companion-*
+          merge-multiple: true
+          path: assets
+      - name: Publish verified packages and checksums
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.linux.outputs.version }}
+        run: ../packaging/release.sh "$VERSION"

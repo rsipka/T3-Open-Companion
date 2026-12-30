@@ -1,0 +1,60 @@
+"""Build and smoke-test the portable Windows x64 ZIP from the repository root."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from companion import __version__
+
+
+def main():
+    if (
+        sys.platform != "win32"
+        or sys.maxsize < 2**32
+        or os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() != "AMD64"
+    ):
+        raise SystemExit("Use 64-bit Python on x64 Windows.")
+    out = Path("dist/windows").resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    name = "T3-Companion"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--windowed",
+            "--onedir",
+            "--name",
+            name,
+            "--collect-submodules",
+            "bleak",
+            "--distpath",
+            str(out),
+            "companion/__main__.py",
+        ],
+        check=True,
+    )
+    archive = shutil.make_archive(
+        str(out / f"t3-companion-{__version__}-windows-x64"), "zip", out, name
+    )
+    # Exercise the actual archive from outside the source tree.
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.unpack_archive(archive, tmp)
+        exe = Path(tmp) / name / (name + ".exe")
+        for model in ("--demo", "--demo-xt369p"):
+            subprocess.run(
+                [str(exe), model, "--smoke-test"],
+                cwd=tmp,
+                check=True,
+                timeout=60,
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            )
+    print(archive)
+
+
+if __name__ == "__main__":
+    main()

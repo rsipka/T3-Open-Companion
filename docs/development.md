@@ -32,9 +32,15 @@ pyinstaller --clean --windowed --onedir --name T3-Companion --collect-submodules
 
 Keep the entire output folder together. On Linux launch `dist/T3-Companion/T3-Companion --demo`. On Windows run `dist\T3-Companion\T3-Companion.exe --demo`. On macOS add `info_plist={"NSBluetoothAlwaysUsageDescription": "Connect to your ATORCH meter."}` to the generated spec's BUNDLE arguments, rebuild with `pyinstaller T3-Companion.spec`, and test the .app. Before distribution review bundled dependency licenses, sign the builds and notarize on macOS. Verify permissions, discovery, disconnect and file saving on each target. Only Linux has been exercised locally.
 
-## Linux packages
+## Desktop packages and releases
 
-The [Linux workflow](../.github/workflows/linux.yml) runs on pull requests, pushes to `main`, tags beginning with `v` and manual dispatch. The runner tests the application, freezes it once and packages the same files four ways. It uploads the four packages and `SHA256SUMS` together for 14 days after all checks pass. The workflow has read-only repository permissions and creates no releases.
+The [Desktop packages workflow](../.github/workflows/packages.yml) runs tests and native x64 builds on Windows and Linux for pull requests, pushes to `main`, manual dispatch and pushed `v*` tags. CI artifacts expire after 14 days.
+
+On Windows x64 with Python 3.12 and the project environment activated, run `python -m pip install -e ".[dev,package]"` and `python packaging/windows.py`. The script freezes the GUI and extracts the portable ZIP from `dist/windows/` to a temporary directory to test both simulators. Check a download with `Get-FileHash .\t3-companion-*-windows-x64.zip -Algorithm SHA256`.
+
+To publish, review the licenses and successful build results, then push a tag matching `v` plus the exact version in `companion/__init__.py`. Only a tag push can run the release job with repository write access. Both platform jobs must succeed. The job checks the tag still points to the built commit, verifies Linux checksums, and creates a GitHub Release with generated notes, four Linux packages, the Windows ZIP and a combined `SHA256SUMS`. These unsigned release downloads persist independently of CI artifacts. Existing releases are never overwritten.
+
+## Linux packages
 
 ### Reproduce locally
 
