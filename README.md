@@ -2,13 +2,13 @@
 
 Plot live power measurements, compare sensor readings and save sessions from an ATORCH T3 running [open firmware v0.6.1](https://github.com/ksstech/ate-atorch-t3-open/tree/v0.6.1) or an XT369P running the experimental `feat/xt369p-support` firmware. Companion runs locally. Direct Bluetooth needs no account, internet connection or gateway.
 
-**Companion v0.7.0** · Python 3.11–3.12 · Linux, Windows and macOS
+**Companion v0.7.1** · Python 3.11–3.12 · Linux, Windows and macOS
 
 [Quick start](#quick-start) · [Connect a meter](#connect-a-meter) · [User guide](docs/guide.md) · [Advanced tools](docs/advanced.md) · [Build and test](docs/development.md)
 
 ![Simulator dashboard with six electrical readings and linked voltage and signed current traces over 30 seconds](docs/dashboard.png)
 
-*The simulator shows negative current intentionally. Companion preserves the sign reported by the meter. It never zeroes current automatically.*
+*The simulator shows negative current intentionally. Companion preserves the sign reported by the meter. It never zeroes current automatically. A [polarity warning](docs/guide.md#current-polarity) flags uncertain signs in the app and CSV exports.*
 
 ## Quick start
 

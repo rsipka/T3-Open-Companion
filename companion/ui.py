@@ -3,7 +3,7 @@ import csv
 import io
 import sys
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import qasync
@@ -21,7 +21,7 @@ from .models import BOARDS
 from .sensors import Sensors
 from .settings import GROUPS, NOTES, SETTINGS, SWITCH
 from .storage import publish
-from .t3 import CSV_FIELDS, T3
+from .t3 import CSV_FIELDS, ELECTRICAL, T3, Sample
 from .transport import Nordic, Session, Tcp, discover
 from .usb import UsbSerial, candidates
 
@@ -116,6 +116,13 @@ class Window(W.QMainWindow):
         )
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.mode_changed()
+        self.polarity_warning = W.QLabel()
+        self.polarity_warning.setStyleSheet(
+            "color:#ffc67a; font-weight:600; padding:3px"
+        )
+        self.polarity_warning.setWordWrap(True)
+        self.polarity_warning.hide()
+        layout.addWidget(self.polarity_warning)
         self.tabs = W.QTabWidget()
         layout.addWidget(self.tabs)
         self.build_dashboard()
@@ -442,6 +449,7 @@ class Window(W.QMainWindow):
             self.status.setText(identity)
             self.connection_state("Simulator" if isinstance(link, Demo) else "Live")
             self.output.appendPlainText("Connected • " + identity)
+            self.polarity_warning.hide()
             self.graphs.clear()
             self.graphs.set_board(meter.board)
             self.tools.connected()
@@ -474,6 +482,7 @@ class Window(W.QMainWindow):
         await asyncio.gather(*others, return_exceptions=True)
         await meter.session.close()
         self.stop_record()
+        self.polarity_warning.hide()
         self.controls(False)
         self.tabs.setEnabled(True)
         self.status.setText("Disconnected")
@@ -518,7 +527,27 @@ class Window(W.QMainWindow):
             )
             await asyncio.sleep(int(self.rate.currentText().split()[0]) / 1000)
 
+    def audio_gap(self):
+        # Represent the interruption even on frozen plots and in an open PC CSV.
+        self.sensors.show_readings({}, [])
+        self.message.setText("Measurement polling paused for audio capture")
+        gap = Sample(*(None,) * len(ELECTRICAL), current_polarity="PAUSED")
+        self.show_sample(
+            gap,
+            time.monotonic() - self.start,
+            datetime.now(UTC).isoformat(),
+            self.recording,
+        )
+
     def show_sample(self, sample, elapsed, utc, recording):
+        warning = {
+            "FALLBACK": "⚠ FALLBACK • Current polarity is assumed. The reported sign may be wrong.",
+            "PENDING": "Current polarity detection is pending. Signed current is unavailable.",
+            "UNKNOWN": "Current polarity unverified • The meter did not report direction status.",
+        }.get(sample.current_polarity, "")
+        if sample.current_polarity != "PAUSED":
+            self.polarity_warning.setText(warning)
+            self.polarity_warning.setVisible(bool(warning))
         mins, seconds = divmod(int(elapsed), 60)
         self.elapsed.setText(f"Session   {mins // 60:02}:{mins % 60:02}:{seconds:02}")
         self.graphs.append(elapsed, sample)

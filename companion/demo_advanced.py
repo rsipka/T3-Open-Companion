@@ -24,6 +24,7 @@ class DemoAdvanced:
         }
         self.callback = None
         self.audio_task = None
+        self.samples = 0
         self.state = "IDLE"
         self.tared = False
         self.zero = "0,0"
@@ -72,6 +73,7 @@ class DemoAdvanced:
             count = min(441 if compressed else 112, remaining)
             emit(int(not seq), bytes(4 + count // 2 if compressed else count * 2))
             total += count
+            self.samples = total
             remaining -= count
             seq += 1
             await asyncio.sleep(count / rate)
@@ -83,6 +85,7 @@ class DemoAdvanced:
             self.config[key] = value
         elif key == "AUD:CAP:START":
             if self.callback and self.link.settings["SENS:MIC:STATE"] == "1":
+                self.samples = 0
                 self.state = "REC"
                 self.audio_task = asyncio.create_task(self.silence())
         elif key == "AUD:CAP:STOP":
@@ -128,7 +131,7 @@ class DemoAdvanced:
         if key in self.config or key in self.cal:
             return self.config.get(key, self.cal.get(key))
         if cmd == "AUD:CAP:STAT?":
-            return f"{self.state},{self.config['AUD:CAP:MODE']},{self.config['AUD:CAP:FORM']},{self.link.settings['SENS:MIC:SRAT']},1,1800,0,0,0,0"
+            return f"{self.state},{self.config['AUD:CAP:MODE']},{self.config['AUD:CAP:FORM']},{self.link.settings['SENS:MIC:SRAT']},1,1800,0,{self.samples},0,0"
         if cmd == "CAL:STAT?":
             return f"VALID={int(bool(self.sequence))},SEQ={self.sequence},MASK=0x03,SRC=A,IMU_TS=0,RIPP_TS=0,TRIM_TS=0"
         if cmd == "CAL:OEM?":

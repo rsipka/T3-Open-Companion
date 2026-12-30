@@ -7,6 +7,7 @@ import struct
 import wave
 from contextlib import suppress
 
+from .management import logger_status
 from .settings import SETTINGS
 
 AUDIO = "6e400005-b5a3-f393-e0a9-e50e24dcca9e"
@@ -206,7 +207,15 @@ def check_size(rate, codec, ms, mode):
         )
 
 
+async def check_logger(query):
+    if (await logger_status(query)).active:
+        raise ValueError(
+            "Device logging is active. Audio can lose logged samples. Stop logging on the Device tab before recording."
+        )
+
+
 async def ready(query):
+    await check_logger(query)
     state = (await query(STATUS)).split(",")
     if (
         len(state) != 10
@@ -220,7 +229,17 @@ async def ready(query):
     return int(await query("SENS:MIC:SRAT?"))
 
 
-async def record(meter, rate, codec, ms, mode, stop, progress):
+async def record(meter, rate, codec, ms, mode, stop, progress, on_pause=None):
+    # SCPI replies take priority over audio notifications on the BLE link.
+    async with meter.acquisition:
+        if stop.is_set():
+            raise ValueError("Capture cancelled")
+        if on_pause:
+            on_pause()
+        return await _record(meter, rate, codec, ms, mode, stop, progress)
+
+
+async def _record(meter, rate, codec, ms, mode, stop, progress):
     query = meter.query
     link = meter.session.link
     client = getattr(link, "client", None)
@@ -252,20 +271,40 @@ async def record(meter, rate, codec, ms, mode, stop, progress):
         except ValueError as exc:
             done.set_result(exc)
 
+    def confirm_start(line):
+        state = line.split(",")
+        if stop.is_set():
+            raise ValueError("Capture cancelled")
+        if (
+            audio.session is not None
+            or done.done()
+            or len(state) != 10
+            or state[:5] != ["IDLE", mode, codec, str(rate), "1"]
+        ):
+            raise ValueError(
+                "Capture state changed before START. Review settings and REC ARM."
+            )
+
     await client.start_notify(AUDIO, notify)
     started = False
     try:
         if stop.is_set():
             raise ValueError("Capture cancelled")
-        state = (await query(STATUS, write="AUD:CAP:START")).split(",")
+        if mode == "ONESHOT" and await query("AUD:CAP:DUR?") != str(ms):
+            raise ValueError("Capture duration changed before START")
+        await check_logger(query)
+        state = (
+            await meter.session.guarded_write(STATUS, "AUD:CAP:START", confirm_start)
+        ).split(",")
         started = state[0] in ("REC", "SENDING")
-        if not started or state[1:4] != [mode, codec, str(rate)]:
+        if not started or len(state) != 10 or state[1:4] != [mode, codec, str(rate)]:
             raise ValueError(
                 "Capture start unconfirmed. Check REC ARM, microphone and BLE MTU (241 minimum)."
             )
         progress("Recording • Stop ends streaming or cancels a single capture.")
         async with asyncio.timeout(330 if mode == "STREAM" else ms / 1000 + 60):
             while not done.done():
+                meter.session.check_connection()
                 if stop.is_set() and started:
                     await query(STATUS, write="AUD:CAP:STOP")
                     started = False
@@ -280,6 +319,21 @@ async def record(meter, rate, codec, ms, mode, stop, progress):
             (rate * ms + 999) // 1000,
         ):
             raise ValueError("Unexpected capture duration. WAV not saved.")
+        # Firmware can still be finishing TX when the END notification arrives.
+        async with asyncio.timeout(5):
+            while True:
+                final = (await query(STATUS)).split(",")
+                if len(final) != 10 or final[0] not in ("SENDING", "IDLE"):
+                    raise ValueError("Unconfirmed capture completion. WAV not saved.")
+                if final[0] == "IDLE":
+                    break
+                await asyncio.sleep(0.05)
+        if final[7:9] != [str(len(audio.pcm) // 2), "0"]:
+            raise ValueError(
+                "Capture count mismatch or dropped samples. WAV not saved."
+            )
+        if mode == "ONESHOT" and stop.is_set():
+            raise ValueError("Capture cancelled")
         return audio.wav()
     finally:
         if started and not meter.session.closed:

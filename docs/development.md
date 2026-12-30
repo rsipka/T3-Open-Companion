@@ -49,7 +49,7 @@ packaging/linux/package.sh
 packaging/linux/check.sh
 ```
 
-The generated files are under `dist/linux/`. Build scripts replace files for the current version and update the checksum list. The standalone development bundle in `dist/T3-Companion/` stays separate. Use a clean build machine for distributable binaries. A newer host may introduce newer system library requirements.
+The generated files are under `dist/linux/<version>/`. Build scripts replace files for the current version and update the checksum list. The standalone development bundle in `dist/T3-Companion/` stays separate. Use a clean build machine for distributable binaries. A newer host may introduce newer system library requirements.
 
 The checks extract AppImage, DEB and RPM, and install Flatpak into a disposable user repository. Each launcher must report the expected version and show a signed XT369P simulator reading before exiting. No meter is needed. With `org.freedesktop.Platform//25.08` installed **system-wide**, run `packaging/linux/check.sh --sandbox` to also launch the T3 simulator through Flatpak. CI uses the default checks. Native package installation, real Bluetooth and display integration need separate testing.
 

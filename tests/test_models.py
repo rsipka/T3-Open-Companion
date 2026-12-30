@@ -62,3 +62,48 @@ async def test_scan_by_name_and_service(monkeypatch):
         "XT_MTR",
         "bridge",
     ]
+
+
+async def test_live_polarity_tracks_changes_without_altering_sign():
+    from companion.t3 import CSV_FIELDS
+
+    session = AsyncMock()
+    session.query.side_effect = [
+        "ATORCH,T3,123,dev",
+        "*IDN?,SENSe:CURRent:REVerse:BOARD?,FETCh?",
+        "",
+        "UNKNOWN,PENDING",
+        "5,-1,5,0,0,0,0,21",
+        "UNKNOWN,FALLBACK",
+        "5,-1,5,0,0,0,0,21",
+        "invalid",
+        "5,-1,5,0,0,0,0,21",
+        "BMP280,OK",
+    ]
+    meter = T3(session)
+    await meter.identify()
+    for expected in ("PENDING", "FALLBACK", "UNKNOWN", "OK"):
+        sample = (await meter.read_cycle(set(), set(), {})).sample
+        row = dict(zip(CSV_FIELDS, sample.csv_values(), strict=True))
+        assert row["current_polarity"] == expected
+        assert row["amps"] == (None if expected == "PENDING" else -1)
+        assert sample.csv_values(0, 1, 2)[-1] is None
+        assert session.query.await_args.args == ("SENS:CURR:REV:BOARD?",)
+
+
+async def test_legacy_meter_never_receives_unknown_polarity_command():
+    session = AsyncMock()
+    session.query.side_effect = [
+        "ATORCH,T3,123,0.6.1",
+        "*IDN?,FETCh?,SENS:CURR:REV?",
+        "5,-1,5,0,0,0,0,21",
+    ]
+    meter = T3(session)
+    await meter.identify()
+    sample = (await meter.read_cycle(set(), set(), {})).sample
+    assert sample.amps == -1 and sample.current_polarity == "UNKNOWN"
+    assert [call.args[0] for call in session.query.await_args_list] == [
+        "*IDN?",
+        "SYST:HELP:HEADers?",
+        "FETCh?",
+    ]

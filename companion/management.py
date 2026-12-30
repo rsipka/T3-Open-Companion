@@ -33,14 +33,32 @@ def recording_csv(data):
         )
     output = io.StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow(("ts_ms", "synced", "volts", "amps", "watts", "celsius", "flags"))
+    writer.writerow(
+        (
+            "ts_ms",
+            "synced",
+            "volts",
+            "amps",
+            "watts",
+            "celsius",
+            "flags",
+            "current_polarity",
+        )
+    )
     for offset in range(0, len(data), RECORD.size):
         ms, uv, ua, uw, temp, flags, checksum = RECORD.unpack_from(data, offset)
         if crc8(data[offset : offset + 23]) != checksum:
             raise ValueError(f"CRC mismatch at record {offset // 24}. CSV not saved.")
         values = [f"{v / 1e6:.6f}" for v in (uv, ua, uw)] if flags & 2 else [""] * 3
         writer.writerow(
-            (ms, flags & 1, *values, f"{temp / 10:.1f}" if flags & 4 else "", flags)
+            (
+                ms,
+                flags & 1,
+                *values,
+                f"{temp / 10:.1f}" if flags & 4 else "",
+                flags,
+                "FALLBACK" if flags & 8 else "UNKNOWN",
+            )
         )
     return output.getvalue().encode("utf8")
 

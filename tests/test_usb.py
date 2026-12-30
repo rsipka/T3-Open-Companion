@@ -66,9 +66,12 @@ async def test_serial_round_trip(monkeypatch):
 
     try:
         await link.open()
-        identity, _ = await asyncio.gather(
-            meter.identify(), exchange(b"*IDN?\n", b"ATORCH,T3,USB-DEMO,1")
-        )
+
+        async def handshake():
+            await exchange(b"*IDN?\n", b"ATORCH,T3,USB-DEMO,1")
+            await exchange(b"SYST:HELP:HEADers?\n", b"*IDN?,FETCh?")
+
+        identity, _ = await asyncio.gather(meter.identify(), handshake())
         assert "USB-DEMO" in identity
         headers = b"MEAS:VOLT?," * 388 + b"FETCh?"
         assert len(headers) > 4096

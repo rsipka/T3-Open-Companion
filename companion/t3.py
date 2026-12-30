@@ -1,5 +1,6 @@
 """Shared T3 and XT369P open firmware profile."""
 
+import asyncio
 import csv
 import math
 import re
@@ -24,6 +25,7 @@ class Sample(NamedTuple):
     ohms: float | None
     extra: dict | None = None
     offsets: dict[str, float] | None = None
+    current_polarity: str = "UNKNOWN"
 
     def reading(self, key):
         if key in self._fields:
@@ -50,11 +52,30 @@ class Sample(NamedTuple):
             *base,
             *(data.get(k) if keep else None for k, keep in zip(FIELDS, included)),
             *(dt if keep else None for dt, keep in zip(offsets, included)),
+            self.current_polarity if low <= anchor <= high else None,
         )
 
 
-ELECTRICAL = Sample._fields[:-2]
-CSV_FIELDS = (*ELECTRICAL, *FIELDS, *(f"{key}_offset_s" for key in FIELDS))
+ELECTRICAL = Sample._fields[: Sample._fields.index("extra")]
+CSV_FIELDS = (
+    *ELECTRICAL,
+    *FIELDS,
+    *(f"{key}_offset_s" for key in FIELDS),
+    "current_polarity",
+)
+
+POLARITY_QUERY = "SENS:CURR:REV:BOARD?"
+
+
+def polarity_status(line):
+    board, _, state = line.partition(",")
+    if board in {"BMP280", "ENS220", "UNKNOWN"} and state in {
+        "OK",
+        "PENDING",
+        "FALLBACK",
+    }:
+        return state
+    return "UNKNOWN"
 
 
 class Cycle(NamedTuple):
@@ -107,7 +128,9 @@ FETCH_DELAYS = (0, 0, 2, 4, 8, 16, 30, math.inf)
 class T3:
     def __init__(self, session):
         self.session = session
+        self.acquisition = asyncio.Lock()
         self.board = T3_BOARD
+        self.has_polarity = False
         self.query = session.query
         self.retry_electrical()
 
@@ -122,9 +145,23 @@ class T3:
     async def identify(self):
         idn = await self.query("*IDN?")
         self.board = identify_model(idn)
+        # Querying an unsupported header would enqueue a firmware error.
+        headers = await self.query("SYST:HELP:HEADers?", timeout=12)
+        self.has_polarity = any(
+            re.fullmatch(
+                r"SENS(?:E)?:CURR(?:ENT)?:REV(?:ERSE)?:BOARD[?]",
+                h.strip().upper().lstrip(":"),
+            )
+            for h in headers.split(",")
+        )
         return idn
 
     async def read_cycle(self, groups, channels, errors):
+        # Drain the entire group, including optional queries, before audio gets the link.
+        async with self.acquisition:
+            return await self._read_cycle(groups, channels, errors)
+
+    async def _read_cycle(self, groups, channels, errors):
         # Only snapshot parsing failures count. A broken transport propagates.
         # When skipping FETCH, anchor independent replies to the cycle start.
         skipped = self.next_fetch > 0 and monotonic() < self.next_fetch
@@ -142,6 +179,11 @@ class T3:
                 self.next_fetch = received + delay if delay else 0.0
             else:
                 self.retry_electrical()
+        # Keep the FETCH receipt timestamp. The state can change on-device.
+        if self.has_polarity and not skipped:
+            sample = sample._replace(
+                current_polarity=polarity_status(await self.query(POLARITY_QUERY))
+            )
         offsets = {}
 
         async def timed_query(cmd):

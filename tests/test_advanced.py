@@ -275,3 +275,105 @@ async def test_board_changed_before_commit():
     with pytest.raises(ValueError, match="cannot be used"):
         await fw.install(session, image)
     assert not demo.client.installed
+
+
+@pytest.mark.parametrize("change", ["duration", "mode", "cancel"])
+async def test_audio_rechecks_after_subscribing(change):
+    demo = Demo()
+    demo.settings["SENS:MIC:STATE"] = "1"
+    stop = asyncio.Event()
+    subscribe = demo.client.start_notify
+
+    async def changed(*args):
+        await subscribe(*args)
+        if change == "duration":
+            demo.client.config["AUD:CAP:DUR"] = "15000"
+        elif change == "mode":
+            demo.client.config["AUD:CAP:MODE"] = "STREAM"
+        else:
+            stop.set()
+
+    demo.client.start_notify = changed
+    with pytest.raises(ValueError, match="changed|cancelled"):
+        await capture.record(
+            T3(Session(demo)), 16000, "ADPCM", 500, "ONESHOT", stop, lambda *_: None
+        )
+    assert demo.client.audio_task is None and demo.client.callback is None
+
+
+@pytest.mark.parametrize("field", [7, 8])
+async def test_audio_rejects_bad_final_counters(field):
+    demo = Demo()
+    demo.settings["SENS:MIC:STATE"] = "1"
+    reply = demo.reply
+
+    def corrupt(cmd):
+        line = reply(cmd)
+        if cmd == capture.STATUS and demo.client.samples and line.startswith("IDLE,"):
+            fields = line.split(",")
+            fields[field] = "1"
+            return ",".join(fields)
+        return line
+
+    demo.reply = corrupt
+    with pytest.raises(ValueError, match="dropped samples"):
+        await capture.record(
+            T3(Session(demo)),
+            16000,
+            "ADPCM",
+            500,
+            "ONESHOT",
+            asyncio.Event(),
+            lambda *_: None,
+        )
+    assert demo.client.callback is None
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_audio_never_starts_or_stops_device_logger(late):
+    demo = Demo()
+    demo.settings["SENS:MIC:STATE"] = "1"
+    demo.active = not late
+    meter = T3(Session(demo))
+    subscribe = demo.client.start_notify
+
+    async def activate(*args):
+        await subscribe(*args)
+        demo.active = True
+
+    demo.client.start_notify = activate
+    demo.send = AsyncMock(wraps=demo.send)
+    with pytest.raises(ValueError, match="Device logging is active"):
+        await capture.record(
+            meter, 16000, "ADPCM", 500, "ONESHOT", asyncio.Event(), lambda *_: None
+        )
+    assert demo.active and demo.client.callback is None
+    sent = [call.args[0].strip() for call in demo.send.await_args_list]
+    assert b"AUD:CAP:START" not in sent and b"DATA:LOG:STOP" not in sent
+    if not late:
+        assert sent == [b"DATA:LOG:STAT?"]
+    assert not meter.acquisition.locked()
+
+
+async def test_poll_waits_for_stream_and_resumes_after_cancel():
+    demo = Demo()
+    demo.settings["SENS:MIC:STATE"] = "1"
+    meter = T3(Session(demo))
+    paused = asyncio.Event()
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        capture.record(
+            meter, 16000, "ADPCM", 500, "ONESHOT", stop, lambda *_: None, paused.set
+        )
+    )
+    async with asyncio.timeout(4):
+        await paused.wait()
+        pending = asyncio.create_task(meter.read_cycle(set(), {"pressure_hpa"}, {}))
+        while demo.client.state != "REC":
+            await asyncio.sleep(0.01)
+        assert not pending.done()
+        stop.set()
+        with pytest.raises(ValueError, match="cancelled"):
+            await task
+        assert (await pending).sample.amps < 0
+        assert demo.client.callback is None

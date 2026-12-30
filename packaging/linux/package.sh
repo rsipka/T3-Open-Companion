@@ -98,4 +98,5 @@ rpmbuild -bb --define "_tmppath $work" --define "_topdir $work/rpm" --define "_r
   --define '_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' \
   --define "app_version $version" packaging/linux/companion.spec.in
 (cd "$out" && sha256sum -- *.AppImage *.deb *.flatpak *.rpm > SHA256SUMS)
-cp --preserve=mode "$out"/* dist/linux/
+mkdir -p "dist/linux/$version"
+cp --preserve=mode "$out"/* "dist/linux/$version/"

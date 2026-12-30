@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$(python -c 'from companion import __version__; print(__version__)')
 base=t3-companion-$version-x86_64
-out="$PWD/dist/linux"
+out="$PWD/dist/linux/$version"
 (cd "$out" && sha256sum -c SHA256SUMS)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

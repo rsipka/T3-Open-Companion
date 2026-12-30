@@ -149,6 +149,9 @@ def test_entry_point(monkeypatch, tmp_path):
                 dialog.accept()
 
             window.record.click()
+            window.meter.session.link.polarity = "FALLBACK"
+            await until(window.polarity_warning.isVisible)
+            assert "FALLBACK" in window.polarity_warning.text()
             await save_as("live.csv")
             await until(lambda: window.recording and window.rows)
             graphs = window.graphs
@@ -175,7 +178,9 @@ def test_entry_point(monkeypatch, tmp_path):
                 await until(lambda k=kind: (tmp_path / ("view." + k)).exists())
             assert (tmp_path / "view.png").read_bytes().startswith(b"\x89PNG")
             with (tmp_path / "view.csv").open() as f:
-                assert len(list(csv.DictReader(f))) == len(held)
+                view = list(csv.DictReader(f))
+                assert len(view) == len(held)
+                assert view[-1]["current_polarity"] == "FALLBACK"
             from PySide6.QtGui import QImage
 
             assert QImage(str(tmp_path / "view.png")).height() >= graphs.panel.height()
@@ -191,7 +196,11 @@ def test_entry_point(monkeypatch, tmp_path):
             graphs.pause.click()
             assert len(graphs.times) > len(held)
             with (tmp_path / "live.csv").open() as f:
-                assert float(next(csv.DictReader(f))["amps"]) < 0
+                row = next(csv.DictReader(f))
+                assert float(row["amps"]) < 0
+                assert row["current_polarity"] == "FALLBACK"
+            window.meter.session.link.polarity = "OK"
+            await until(window.polarity_warning.isHidden)
             window.refresh.click()
             await until(lambda: window.save.isEnabled())
             window.save.click()
@@ -213,7 +222,9 @@ def test_entry_point(monkeypatch, tmp_path):
             readings = iter(
                 ["5,1,5,0,0,0,0,20", "", "5,3,15,0,0,0,0,20", "5,3,15,0,0,0,0,20"]
             )
-            link.reply = lambda cmd: next(readings, original_reply(cmd))
+            link.reply = lambda cmd: (
+                next(readings, "") if cmd == "FETCH?" else original_reply(cmd)
+            )
             await until(lambda: len(graphs.history) >= 5)
             graphs.pause.click()
             link.reply = original_reply
@@ -415,6 +426,17 @@ def test_entry_point(monkeypatch, tmp_path):
             advanced.tabs.setCurrentIndex(0)
             link.settings["SENS:MIC:STATE"] = "1"
             advanced.duration.setValue(500)
+            window.record.click()
+            await save_as("audio-gap.csv")
+            await until(lambda: window.recording and window.rows)
+            during_capture = []
+
+            def monitor(cmd):
+                if link.client.state in ("REC", "SENDING"):
+                    during_capture.append(cmd)
+                return original_reply(cmd)
+
+            link.reply = monitor
             advanced.record.click()
             await save_as("capture.wav")
             await until(
@@ -424,6 +446,19 @@ def test_entry_point(monkeypatch, tmp_path):
             )
             ui.W.QApplication.activeModalWidget().button(ui.W.QMessageBox.Yes).click()
             await until(lambda: not advanced.busy)
+            link.reply = original_reply
+            assert during_capture and set(during_capture) == {"AUD:CAP:STAT?"}
+            assert any(
+                s.current_polarity == "PAUSED" and s.amps is None
+                for _, s in graphs.history
+            )
+            await until(lambda: graphs.history[-1][1].amps is not None)
+            window.record.click()
+            with (tmp_path / "audio-gap.csv").open() as f:
+                rows = list(csv.DictReader(f))
+                gaps = [r for r in rows if r["current_polarity"] == "PAUSED"]
+                assert len(gaps) == 1 and not gaps[0]["amps"]
+                assert rows[0]["amps"] and rows[-1]["amps"]
             assert (tmp_path / "capture.wav").read_bytes()[:4] == b"RIFF", (
                 advanced.result.text()
             )

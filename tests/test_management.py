@@ -15,8 +15,12 @@ def test_recording_csv():
         raw = api.RECORD.pack(1234, 5000000, -250000, 1250000, -21, flags, 0)[:-1]
         return raw + bytes([api.crc8(raw)])
 
-    lines = api.recording_csv(record(7) + record(0)).splitlines()
-    assert lines[1:] == [b"1234,1,5.000000,-0.250000,1.250000,-2.1,7", b"1234,0,,,,,0"]
+    lines = api.recording_csv(record(7) + record(0) + record(15)).splitlines()
+    assert lines[1:] == [
+        b"1234,1,5.000000,-0.250000,1.250000,-2.1,7,UNKNOWN",
+        b"1234,0,,,,,0,UNKNOWN",
+        b"1234,1,5.000000,-0.250000,1.250000,-2.1,15,FALLBACK",
+    ]
     with pytest.raises(ValueError, match="CRC"):
         api.recording_csv(record(7) + b"X" + record(0)[1:])
     with pytest.raises(ValueError, match="Incomplete"):

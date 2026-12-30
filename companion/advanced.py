@@ -269,13 +269,21 @@ class Advanced:
         duration = f"{ms} ms" if mode == "ONESHOT" else "until Stop or 300 seconds"
         if not path or not await self.w.tools.confirm(
             "Record microphone",
-            f"Set {mode}, {codec} and record {rate} Hz for {duration} to {path}? Capture settings stay on the meter. Confirm everyone present has consented.",
+            f"Live measurements and PC CSV sampling pause during audio. Leave the device logger off. Set {mode}, {codec} and record {rate} Hz for {duration} to {path}? Capture settings stay on the meter. Confirm everyone present has consented.",
         ):
             return
         self.stop.show()
         data = await capture.record(
-            self.w.meter, rate, codec, ms, mode, self.cancel, self.result.setText
+            self.w.meter,
+            rate,
+            codec,
+            ms,
+            mode,
+            self.cancel,
+            self.result.setText,
+            on_pause=self.w.audio_gap,
         )
+        self.w.message.setText("Measurement polling resumed")
         publish(path, data)
         return f"Saved WAV to {path}"
 

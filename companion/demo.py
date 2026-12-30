@@ -14,6 +14,7 @@ from .transport import ReplyReader
 class Demo:
     def __init__(self, board=T3_BOARD):
         self.board = board
+        self.polarity = "OK"
         self.reader = ReplyReader()
         self.settings = {k: spec.default for k, spec in SETTINGS.items()}
         self.settings["SENS:CURR:DEAD"] = board.deadband_ma
@@ -109,6 +110,10 @@ class Demo:
             return "SIMULATED"
         if cmd == "MMEM:STAT?":
             return "MOUNTED=1,USED_BLK=1,TOTAL_BLK=176,FREE_B=716800,TOTAL_B=720896"
+        if cmd == "SYST:HELP:HEADERS?":
+            return "*IDN?,FETCh?,SENSe:CURRent:REVerse:BOARD?"
+        if cmd == "SENS:CURR:REV:BOARD?":
+            return f"UNKNOWN,{self.polarity}"
         if cmd == "*IDN?":
             return f"ATORCH,{self.board.name},SIMULATOR,0.6.1-demo"
         if cmd in (
@@ -134,7 +139,9 @@ class Demo:
                     round(a * 1e6),
                     round(w * 1e6),
                     round(250 + 10 * math.sin(t / 5)),
-                    6 + int(self.clock is not None),
+                    6
+                    + int(self.clock is not None)
+                    + (8 if self.polarity == "FALLBACK" else 0),
                     0,
                 )[:-1]
                 old = self.logs.get("meas.bin", b"")

@@ -42,6 +42,22 @@ Both CSV formats keep their original first ten columns and append the same optio
 
 The firmware handles voltage scaling, signed current and accelerometer orientation. Companion applies no additional correction. Only the two USB data fields of an XT369P snapshot may contain the unavailable value `9.91E37`. Companion leaves `dp_volts` and `dm_volts` empty in exports and switches any selected D+ or D− graph to voltage or current. Reconnecting a T3 makes both choices available again. The simulator uses the board’s factory deadband. Connecting never writes that value to the meter.
 
+### Current polarity
+
+Companion reads `SYST:HELP:HEADers?` once when connecting. When the firmware advertises `SENS:CURR:REV:BOARD?`, Companion requests the direction status after each electrical query. The two replies are separate, so avoid changing direction settings while measuring. The signed value always comes from the meter.
+
+Live CSV and graph CSV append `current_polarity`. A warning above the tabs remains visible while polarity is uncertain, even when other operations update the status line.
+
+| Value | Meaning |
+| --- | --- |
+| `OK` | Firmware reports a resolved direction. This does not independently verify wiring. |
+| `FALLBACK` | The meter assumed normal direction after detection failed. Check the sign before using this reading. |
+| `PENDING` | Detection is in progress. The firmware withholds signed readings. |
+| `UNKNOWN` | Status was unavailable, malformed or unsupported, including on v0.6.1. |
+| `PAUSED` | An audio capture interrupted PC sampling. The row contains no measurements. |
+
+Converted device logs retain the raw flags and append `current_polarity`. Flag bit 3 marks `FALLBACK`. Other records are `UNKNOWN` because older firmware did not store this flag and a log can predate a firmware update.
+
 ## Instrument settings
 
 Each group reads only its own settings. Missing or invalid responses leave the affected editor disabled. The simulator accepts the same settings for UI testing and does not model sensor physics or every firmware constraint.

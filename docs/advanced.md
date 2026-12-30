@@ -1,4 +1,4 @@
-# Advanced tools in Companion 0.6.2
+# Advanced tools in Companion
 
 The four panels target [T3 open firmware v0.6.1](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/scpi/command-reference.md). Try them with `python -m companion --demo` first. The simulator uses in-memory settings and files, silent audio, and simulated arming. Its installation ends the session without writing firmware. No physical meter, microphone or Bluetooth radio is needed.
 
@@ -6,12 +6,16 @@ Stop the event viewer and finish pending transfers before running an advanced op
 
 ## Audio
 
+**Stop device measurement logging before audio capture.** The meter suspends flash writes during capture. Its 32-record buffer can fill in 3.2 seconds at a 100 ms interval. Companion checks the logger before setup and again before starting. If logging is active, it blocks capture and leaves logging untouched. Use **Device** to stop logging deliberately. Keep it off until capture finishes. The firmware cannot check the logger and start capture atomically.
+
 1. Connect over **direct BLE**. The meter sends audio packets on the dedicated 6E400005 notify characteristic. The SCPI TCP socket and experimental USB serial link do not carry these packets.
 2. In **Instrument → Microphone**, read the settings, enable the monitor and select a rate. On the meter use **CFG_AUD → REC ARM**. Arming expires and is cleared by disconnect. Check **Advanced → Audio → Read status**. Only record with consent.
 3. Choose ONESHOT for 500–15,000 ms of ADPCM or PCM16 within 53,248 bytes. For example, 1 second of 16 kHz PCM16 fits. STREAM uses ADPCM at 8–24 kHz. The meter needs an ATT MTU of at least 241 and sufficient free memory.
 4. Choose **Record WAV**, select a new filename and confirm. Capture settings remain on the device. Stop ends a stream or cancels an unfinished single shot. Streams end automatically after at most 300 seconds. Monitor settings stay enabled until you turn them off.
 
-Companion checks packet CRC, order, session, codec, sample rate, drop flags and final sample count. It decodes independent IMA blocks or little-endian PCM16 to mono 16-bit WAV. The recording stays in memory until a valid trailer arrives. Missing or aborted data can prevent the entire file from being saved. If the link drops, check the meter's REC indicator. See [T3A1 framing](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/core/t3_audio_cap.h).
+After confirmation, Companion finishes any in-flight measurement cycle and pauses polling through audio transfer and cleanup. SCPI traffic can delay BLE audio packets. A gap in all graphs and a blank measurement row marked `PAUSED` in an open PC CSV identify the interruption. Polling resumes automatically after success, cancellation or failure if the meter remains connected.
+
+Companion checks packet CRC, order, session, codec, sample rate, drop flags and final sample count. It rejects the WAV if the meter reports drops or its final count differs from the decoded audio. It decodes independent IMA blocks or little-endian PCM16 to mono 16-bit WAV. The recording stays in memory until a valid trailer arrives. Missing or aborted data can prevent the entire file from being saved. If the link drops, check the meter's REC indicator. See [T3A1 framing](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/firmware/core/t3_audio_cap.h).
 
 ## Calibration
 
