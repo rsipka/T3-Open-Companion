@@ -1,4 +1,4 @@
-"""SCPI options for the v0.6.1 T3, including canonical wire formats."""
+"""SCPI options for the T3 family, including canonical wire formats."""
 
 import re
 from dataclasses import dataclass
@@ -25,6 +25,29 @@ class Setting:
             return self.limits[0] <= float(value) <= self.limits[1]
         return value in self.choices
 
+
+DIRECTION = "SENS:CURR:REV"
+REMOTE = "SYST:LOCK"
+SCREEN = "SYST:LOCK:SCR"
+THEME = "DISP:THEM"
+OPTIONAL = {
+    "Locks": {
+        SCREEN: Setting("Screen lock", "0", SWITCH),
+        REMOTE: Setting("Remote lockout", "0", SWITCH),
+    },
+    "Appearance": {
+        THEME: Setting(
+            "Colour theme",
+            "CLASSIC",
+            ("CLASSIC", "DARK", "LIGHT", "AMBER", "GREEN", "VIOLET"),
+        ),
+        "DISP:FONT": Setting("Font", "PIXEL", ("PIXEL", "SMOOTH")),
+        "DISP:UNIT": Setting("Home unit letters", "1", SWITCH),
+    },
+    "Current direction": {
+        DIRECTION: Setting("Polarity mode", "AUTO", ("AUTO", "NORMAL", "REVERSED")),
+    },
+}
 
 GROUPS = {
     "Meter": {
@@ -92,9 +115,13 @@ GROUPS = {
             "Flash logging interval · ms", "1000", limits=(100, 60000)
         ),
     },
+    **OPTIONAL,
 }
 SETTINGS = {key: spec for group in GROUPS.values() for key, spec in group.items()}
 NOTES = {
+    "Locks": "Screen lock stays on after disconnect. Hold the left button for 2 seconds to toggle it locally. Remote lockout clears on BLE disconnect or a 3-second screen hold. Busy operations can also lock the controls.",
+    "Appearance": "These preferences are saved on the meter. Change the home layout under Meter.",
+    "Current direction": "AUTO uses board detection. NORMAL and REVERSED override detection and affect signed measurements. Verify with a known load. This does not zero the meter or save calibration.",
     "Meter": "The meter sample rate is separate from PC polling. High rates may need shorter conversions or less averaging. Deadband suppresses small currents.",
     "Vibration": "Changing range clears the vibration FIFO and may lower the threshold. Maximum threshold is 1,000 mg per g of range.",
     "Microphone": "Enabling the monitor activates the meter microphone. This app does not start audio capture. Active capture can prevent changes.",

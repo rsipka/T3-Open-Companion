@@ -19,7 +19,7 @@ from .graphs import METRICS, Graphs
 from .management import recording_csv
 from .models import BOARDS
 from .sensors import Sensors
-from .settings import GROUPS, NOTES, SETTINGS, SWITCH
+from .settings import DIRECTION, GROUPS, NOTES, REMOTE, SCREEN, SETTINGS, SWITCH, THEME
 from .storage import publish
 from .t3 import CSV_FIELDS, ELECTRICAL, T3, IdentityChanged, Sample
 from .transport import Nordic, Session, Tcp, discover, rediscover
@@ -297,6 +297,9 @@ class Window(W.QMainWindow):
                     (label, self.readbacks[key], select, apply)
                 ):
                     grid.addWidget(widget, index, col)
+            if group == "Locks":
+                self.lock_status = W.QLabel()
+                box.addWidget(self.lock_status)
             note = W.QLabel(NOTES[group])
             note.setWordWrap(True)
             box.addWidget(note)
@@ -364,6 +367,7 @@ class Window(W.QMainWindow):
         self.save.setEnabled(False)
         self.files.clear()
         self.loaded.clear()
+        self.lock_status.setText("Last lock reasons · —")
         for label in self.readbacks.values():
             label.setText("—")
         for select, apply in self.options.values():
@@ -852,6 +856,8 @@ class Window(W.QMainWindow):
     def update_readback(self, key, value):
         # Refresh the actual state without changing a pending edit.
         self.loaded[key] = value
+        if key in (REMOTE, SCREEN):
+            self.lock_status.setText("Last lock reasons · " + self.meter.lock_reason)
         if SETTINGS[key].choices == SWITCH:
             value = self.options[key][0].itemText(int(value))
         self.readbacks[key].setText(value)
@@ -859,6 +865,9 @@ class Window(W.QMainWindow):
     def display_setting(self, key, value):
         self.update_readback(key, value)
         select, apply = self.options[key]
+        if key in (THEME, "DISP:HOME"):
+            select.clear()
+            select.addItems(self.meter.choices(key))
         if SETTINGS[key].choices == SWITCH:
             select.setCurrentIndex(int(value))
         else:
@@ -881,6 +890,14 @@ class Window(W.QMainWindow):
         if current == value:
             self.message.setText(f"Meter already reports {key} {value}. No write sent.")
             return False
+        if (
+            key in (REMOTE, SCREEN)
+            and value == "1"
+            and self.meter.lock_reason != "NONE"
+        ):
+            raise ValueError(
+                f"Release the active lock first ({self.meter.lock_reason})."
+            )
         if key == "SENS:VIB:THR":
             scale = await self.read_for_apply("SENS:VIB:RANG")
             if int(value) > 1000 * int(scale):
@@ -901,6 +918,8 @@ class Window(W.QMainWindow):
         self.read_settings.setEnabled(False)
         self.group.setEnabled(False)
         missing = []
+        if group == "Locks":
+            self.lock_status.setText("Last lock reasons · —")
         try:
             for key in GROUPS[group]:
                 try:
@@ -957,6 +976,13 @@ class Window(W.QMainWindow):
 
     async def confirm_change(self, key, value, requested):
         warning = ""
+        command = self.meter.setting_command(key, value)
+        if key == SCREEN and value == "1":
+            warning = "\nThis survives disconnect. Hold the left button for 2 seconds to unlock locally."
+        if key == REMOTE and value == "1":
+            warning = "\nThis locks local controls until BLE disconnect or a 3-second screen hold."
+        if key == DIRECTION:
+            warning = "\nThis can change the sign of recorded current. Verify with a known load."
         if key.startswith("DATA:LOG:"):
             warning = "\nCIRC can overwrite meas.old. Event mirroring can overwrite events.old."
         if key == "SENS:VIB:RANG":
@@ -966,7 +992,7 @@ class Window(W.QMainWindow):
         box = W.QMessageBox(
             W.QMessageBox.Question,
             "Change instrument setting",
-            f"{SETTINGS[key].label}   {self.readbacks[key].text()} → {requested}\nSend {key} {value} to {self.status.text()}?{warning}",
+            f"{SETTINGS[key].label}   {self.readbacks[key].text()} → {requested}\nSend {command} to {self.status.text()}?{warning}",
             W.QMessageBox.Yes | W.QMessageBox.Cancel,
             self,
         )

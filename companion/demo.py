@@ -7,7 +7,7 @@ from collections import deque
 from .demo_advanced import DemoAdvanced
 from .management import LOG_FILES, RECORD, crc8
 from .models import T3_BOARD
-from .settings import SETTINGS
+from .settings import DIRECTION, REMOTE, SCREEN, SETTINGS, THEME
 from .transport import ReplyReader
 
 
@@ -18,6 +18,8 @@ class Demo:
         self.reader = ReplyReader()
         self.settings = {k: spec.default for k, spec in SETTINGS.items()}
         self.settings["SENS:CURR:DEAD"] = board.deadband_ma
+        self.settings[DIRECTION] = "0"
+        self.settings[DIRECTION + ":AUTO"] = "1"
         self.logs = {
             "events.csv": b"ts_ms,synced,sev,src,tag,v1,v2\n"
             + b"".join(f"{i * 1000},0,6,SYS,DEMO,0,0\n".encode() for i in range(100))
@@ -68,6 +70,11 @@ class Demo:
                     self.settings["SENS:VIB:THR"] = str(
                         min(int(value) * 1000, int(self.settings["SENS:VIB:THR"]))
                     )
+                if key == DIRECTION:
+                    self.settings[DIRECTION + ":AUTO"] = "0"
+                    self.polarity = "OK"
+                if key == DIRECTION + ":AUTO" and value == "1":
+                    self.settings[DIRECTION] = "0"
                 self.settings[key] = value
                 self.event("CONFIG")
             return
@@ -111,7 +118,46 @@ class Demo:
         if cmd == "MMEM:STAT?":
             return "MOUNTED=1,USED_BLK=1,TOTAL_BLK=176,FREE_B=716800,TOTAL_B=720896"
         if cmd == "SYST:HELP:HEADERS?":
-            return "*IDN?,FETCh?,SENSe:CURRent:REVerse:BOARD?"
+            paths = [
+                "SYSTem:LOCK[:STATe]",
+                "SYSTem:LOCK:SCReen",
+                "DISPlay:THEMe",
+                "DISPlay:FONT",
+                "DISPlay:UNITs",
+                "SENSe:CURRent:REVerse",
+                "SENSe:CURRent:REVerse:AUTO",
+            ]
+            return ",".join(
+                [
+                    "*IDN?",
+                    "FETCh?",
+                    "SENSe:CURRent:REVerse:BOARD?",
+                    "SYSTem:LOCK:REASon?",
+                    "DISPlay:THEMe:CATalog?",
+                    "SYSTem:DIAGnostic:MEMory:PEAK?",
+                    "SYSTem:DIAGnostic:STACk?",
+                    *(item for path in paths for item in (path, path + "?")),
+                ]
+            )
+        if cmd == "DISP:THEM:CAT?":
+            return ",".join(SETTINGS[THEME].choices)
+        if cmd == "SYST:LOCK:REAS?":
+            return (
+                ",".join(
+                    flag
+                    for key, flag in ((REMOTE, "REMOTE"), (SCREEN, "LOCAL"))
+                    if self.settings[key] == "1"
+                )
+                or "NONE"
+            )
+        if cmd == "SYST:LOCK?":
+            return str(int(self.reply("SYST:LOCK:REAS?") != "NONE"))
+        if cmd == "SYST:DIAG:MEM:PEAK?":
+            return "FREE=50000,FLOOR=40000,PEAK_USED=60000,TOTAL=100000,PORT_FREE=50000,PORT_MIN=40000,PORT_PEAK=60000,SAME=1,PROBES=2"
+        if cmd == "SYST:DIAG:STAC?":
+            return ",".join(
+                f"{task}=512/512/1024/0" for task in ("SAMPLER", "AUDIO", "SCPI", "UI")
+            )
         if cmd == "SENS:CURR:REV:BOARD?":
             return f"UNKNOWN,{self.polarity}"
         if cmd == "*IDN?":
@@ -127,6 +173,8 @@ class Demo:
             t = time.monotonic() - self.start
             v = 5 + 0.024 * math.sin(3 * t)
             a = -0.42 + 0.18 * math.sin(1.4 * t)
+            if self.settings[DIRECTION] == "1":
+                a = -a
             w = v * abs(a)
             self.ah += abs(a) * (t - self.last) / 3600
             self.wh += w * (t - self.last) / 3600

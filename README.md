@@ -2,7 +2,7 @@
 
 Plot live power measurements, compare sensor readings and save sessions from an ATORCH T3 running [open firmware v0.6.1](https://github.com/ksstech/ate-atorch-t3-open/tree/v0.6.1) or an XT369P running the experimental `feat/xt369p-support` firmware. Companion runs locally. Direct Bluetooth needs no account, internet connection or gateway.
 
-**Companion v0.7.4** · Python 3.11–3.12 · Linux, Windows and macOS
+**Companion v0.7.5** · Python 3.11–3.12 · Linux, Windows and macOS
 
 [Quick start](#quick-start) · [Connect a meter](#connect-a-meter) · [User guide](docs/guide.md) · [Advanced tools](docs/advanced.md) · [Build and test](docs/development.md)
 
@@ -90,7 +90,7 @@ For XT369P, use direct BLE first. The branch's Pi gateway still expects a T3 ide
 
 | Tab | What you can do |
 | --- | --- |
-| [Instrument](docs/guide.md#instrument-settings) | Read and change display, sampling, microphone, vibration and logging settings with confirmation and readback. |
+| [Instrument](docs/guide.md#instrument-settings) | Read and change locks, display, current direction, sampling, microphone, vibration and logging settings with confirmation and readback. |
 | [Device logs](docs/guide.md#standalone-recording) | Control standalone recording, download originals and convert binary logs to CSV. Erasing requires a verified ZIP backup. |
 | Events | Inspect and export the latest 2,000 events. Starting the viewer consumes the shared device queue. |
 | Device | Check firmware, storage and uptime, or synchronize the clock with the PC. |

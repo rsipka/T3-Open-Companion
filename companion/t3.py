@@ -4,13 +4,41 @@ import asyncio
 import csv
 import math
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic
 from typing import NamedTuple
 
 from .measurements import FIELD_QUERY, FIELDS, acquire
 from .models import T3_BOARD, identify_model
-from .settings import SETTINGS
+from .settings import DIRECTION, OPTIONAL, REMOTE, SCREEN, SETTINGS, THEME
+
+# Firmware streams set and query forms separately, including optional path segments.
+PATHS = {
+    REMOTE: r"SYST(?:EM)?:LOCK(?:\[:STAT(?:E)?\]|:STAT(?:E)?)?",
+    SCREEN: r"SYST(?:EM)?:LOCK:SCR(?:EEN)?",
+    "SYST:LOCK:REAS": r"SYST(?:EM)?:LOCK:REAS(?:ON)?",
+    THEME: r"DISP(?:LAY)?:THEM(?:E)?",
+    "DISP:THEM:CAT": r"DISP(?:LAY)?:THEM(?:E)?:CAT(?:ALOG)?",
+    "DISP:FONT": r"DISP(?:LAY)?:FONT",
+    "DISP:UNIT": r"DISP(?:LAY)?:UNIT(?:S)?",
+    DIRECTION: r"SENS(?:E)?:CURR(?:ENT)?:REV(?:ERSE)?",
+    "SYST:DIAG:MEM:PEAK": r"SYST(?:EM)?:DIAG(?:NOSTIC)?:MEM(?:ORY)?:PEAK",
+    "SYST:DIAG:STAC": r"SYST(?:EM)?:DIAG(?:NOSTIC)?:STAC(?:K)?",
+}
+for suffix in (":AUTO", ":BOARD"):
+    PATHS[DIRECTION + suffix] = PATHS[DIRECTION] + suffix
+
+
+def advertised(headers):
+    result = set()
+    for item in headers.upper().split(","):
+        item = item.strip().removeprefix(":")
+        for key, pattern in PATHS.items():
+            if re.fullmatch(pattern, item.removesuffix("?")):
+                result.add(key + ("?" if item.endswith("?") else ""))
+                break
+    return result
 
 
 class Sample(NamedTuple):
@@ -135,6 +163,9 @@ class T3:
         self.acquisition = asyncio.Lock()
         self.board = T3_BOARD
         self.has_polarity = False
+        self.commands = set()
+        self.lock_reason = "Unknown"
+        self.themes = ()
         self.query = session.query
         self.retry_electrical()
 
@@ -155,13 +186,10 @@ class T3:
         self.board = identify_model(idn)
         # Querying an unsupported header would enqueue a firmware error.
         headers = await self.query("SYST:HELP:HEADers?", timeout=12)
-        self.has_polarity = any(
-            re.fullmatch(
-                r"SENS(?:E)?:CURR(?:ENT)?:REV(?:ERSE)?:BOARD[?]",
-                h.strip().upper().lstrip(":"),
-            )
-            for h in headers.split(",")
-        )
+        self.commands = advertised(headers)
+        self.has_polarity = DIRECTION + ":BOARD?" in self.commands
+        self.themes = ()
+        self.lock_reason = "Unknown"
         return idn
 
     async def read_cycle(self, groups, channels, errors):
@@ -217,10 +245,103 @@ class T3:
             received, utc, sample._replace(extra=data, offsets=offsets), failures
         )
 
+    def choices(self, key):
+        if key == THEME:
+            return self.themes
+        choices = SETTINGS[key].choices
+        if key == "DISP:HOME" and "DISP:UNIT?" in self.commands:
+            return choices + ("BIG",)
+        return choices
+
+    async def diagnostics(self):
+        details = {}
+        for key, label in (
+            ("SYST:DIAG:MEM:PEAK?", "Heap since boot · B"),
+            ("SYST:DIAG:STAC?", "Stacks · B (used/free/size/saturated)"),
+        ):
+            if key in self.commands:
+                details[label] = (await self.query(key)).replace(",", ", ")
+        return details
+
+    async def locks(self):
+        self.lock_reason = "Unknown"
+        reason = await self.query("SYST:LOCK:REAS?")
+        if reason != "NONE" and not set(reason.split(",")) <= {
+            "LOCAL",
+            "REMOTE",
+            "I2C_STRESS",
+            "AUD_CAP",
+            "AUD_BENCH",
+        }:
+            raise ValueError("Unknown lock reason")
+        self.lock_reason = reason
+        return reason.split(",")
+
+    async def lock_setting(self, key, value):
+        # LOCK? includes busy and local locks. Only REAS? identifies REMOTE.
+        flag = "LOCAL" if key == SCREEN else "REMOTE"
+        if value == "1" and await self.locks() != ["NONE"]:
+            raise ValueError(f"Release the active lock first ({self.lock_reason}).")
+        reply = await self.query(key + "?", write=f"{key} {value}" if value else None)
+        reasons = await self.locks()
+        state = str(int(flag in reasons))
+        effective = str(int(reasons != ["NONE"])) if key == REMOTE else state
+        if reply != effective or (value is not None and value != state):
+            raise ValueError("Lock state changed. Read locks again.")
+        return state
+
+    @staticmethod
+    def setting_command(key, value):
+        if value is None:
+            return None
+        if key == DIRECTION:
+            return {
+                "AUTO": DIRECTION + ":AUTO 1",
+                "NORMAL": DIRECTION + " 0",
+                "REVERSED": DIRECTION + " 1",
+            }[value]
+        return f"{key} {value}"
+
+    async def direction(self, value):
+        # Writing REV ends AUTO even when the effective sign is unchanged.
+        command = self.setting_command(DIRECTION, value)
+        auto = await self.query(DIRECTION + ":AUTO?", write=command)
+        reverse = await self.query(DIRECTION + "?")
+        if auto not in ("0", "1") or reverse not in ("0", "1"):
+            raise ValueError("Invalid polarity reply")
+        mode = "AUTO" if auto == "1" else ("REVERSED" if reverse == "1" else "NORMAL")
+        if value and mode != value:
+            raise ValueError("Direction readback failed")
+        return mode
+
     async def setting(self, key, value=None):
+        if any(key in group for group in OPTIONAL.values()):
+            required = {key, key + "?"}
+            if key in (REMOTE, SCREEN):
+                required.add("SYST:LOCK:REAS?")
+            if key == DIRECTION:
+                required.update({key + ":AUTO", key + ":AUTO?"})
+            if key == THEME:
+                required.add("DISP:THEM:CAT?")
+            if not required <= self.commands:
+                raise ValueError("Not advertised by this firmware")
+        if key == THEME:
+            self.themes = ()
+            names = tuple((await self.query("DISP:THEM:CAT?")).split(","))
+            if not all(
+                re.fullmatch("[A-Z][A-Z0-9_]{0,23}", name) for name in names
+            ) or len(set(names)) != len(names):
+                raise ValueError("Invalid theme catalogue")
+            self.themes = names
         spec = SETTINGS[key]
+        if key in (THEME, "DISP:HOME"):
+            spec = replace(spec, choices=self.choices(key))
         if value is not None and not spec.accepts(value):
             raise ValueError("Invalid instrument setting")
+        if key == DIRECTION:
+            return await self.direction(value)
+        if key in (REMOTE, SCREEN):
+            return await self.lock_setting(key, value)
         reply = await self.query(key + "?", write=f"{key} {value}" if value else None)
         current = reply.split(",")[0] if key == "DISP:ROT" else reply
         if not spec.accepts(current) or (value and current != value):

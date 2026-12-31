@@ -146,7 +146,9 @@ class DeviceTools:
 
     async def refresh_device(self):
         self.reset_info()
-        info = await api.device_info(self.window.meter.query)
+        meter = self.window.meter
+        info = await api.device_info(meter.query)
+        info.update(await meter.diagnostics())
         self.details.removeRow(0)
         for key, value in info.items():
             label = plain(value)

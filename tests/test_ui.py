@@ -60,6 +60,25 @@ def test_entry_point(monkeypatch, tmp_path):
             await until(lambda: window.message.text().startswith("Verified"))
             assert window.meter.session.link.settings["DISP:HOME"] == "MINMAX"
 
+            assert select.findText("BIG") >= 0
+            window.group.setCurrentText("Locks")
+            window.read_settings.click()
+            screen, change = window.options["SYST:LOCK:SCR"]
+            await until(lambda: change.isEnabled())
+            screen.setCurrentIndex(1)
+            change.click()
+            await until(lambda: ui.W.QApplication.activeModalWidget())
+            dialog = ui.W.QApplication.activeModalWidget()
+            assert "survives disconnect" in dialog.text()
+            dialog.button(ui.W.QMessageBox.Yes).click()
+            await until(lambda: "LOCAL" in window.lock_status.text())
+            assert window.meter.session.link.settings["SYST:LOCK:SCR"] == "1"
+            window.group.setCurrentText("Appearance")
+            window.read_settings.click()
+            theme, change = window.options["DISP:THEM"]
+            await until(lambda: change.isEnabled())
+            assert theme.findText("AMBER") >= 0
+
             window.group.setCurrentText("Microphone")
             window.read_settings.click()
             await until(lambda: window.options["SENS:MIC:STATE"][1].isEnabled())
