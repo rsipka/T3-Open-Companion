@@ -65,6 +65,7 @@ Live CSV and graph CSV append `current_polarity`. A warning above the tabs remai
 | `PENDING` | Detection is in progress. The firmware withholds signed readings. |
 | `UNCERTAIN` | The two board or direction reports differed. Do not rely on the sign of this sample. |
 | `UNKNOWN` | Status was unavailable, malformed or unsupported, including on v0.6.1. |
+| `DIRECTION_REQUEST_NORMAL`, `DIRECTION_REQUEST_REVERSED`, `DIRECTION_REQUEST_AUTO` | Companion paused sampling to request this direction mode. The graph breaks here and the CSV row has blank measurements. The marker records the request even if verification fails. |
 | `PAUSED` | An audio capture interrupted PC sampling. The row contains no measurements. |
 
 Converted device logs retain the raw flags and append `current_polarity`. Flag bit 3 marks `FALLBACK`. Other records are `UNKNOWN` because older firmware did not store this flag and a log can predate a firmware update.
@@ -88,7 +89,7 @@ Each group reads only its own settings. Missing or invalid responses leave the a
 
 **Unlocking the meter.** Screen lock (`LOCAL`) survives Bluetooth disconnect. Hold the left button alone for two seconds to toggle it, or turn off **Screen lock** in Companion. Remote lockout (`REMOTE`) clears on BLE disconnect or a three-second screen hold. Busy operations can also lock the meter. Read the group again after local changes. Turning off one lock leaves other reasons intact.
 
-**Changing direction.** Pause recording first and verify the sign with a known load afterward. Selecting either manual mode disables AUTO even if the sign stays the same. Re-select AUTO to return to board detection. Applying these settings does not store calibration or change previous samples.
+**Changing direction.** PC recording can continue during a change. Only changes requested through Companion’s Instrument tab produce markers. Stop standalone device logging first if you need a single sign convention. Verify the sign with a known load afterward. Selecting either manual mode disables AUTO even if the sign stays the same. Re-select AUTO to return to board detection. Applying these settings does not store calibration or change previous samples.
 
 **Diagnostics.** On supporting firmware, **Device → Read device info** includes heap statistics since boot and task stack usage in bytes. Each task reports peak used, free, total size and a saturation flag.
 

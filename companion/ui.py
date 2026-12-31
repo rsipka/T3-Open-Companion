@@ -3,6 +3,7 @@ import csv
 import io
 import sys
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -680,7 +681,10 @@ class Window(W.QMainWindow):
             "PENDING": "Current polarity detection is pending. Signed current is unavailable.",
             "UNKNOWN": "Current polarity unverified • The meter did not report direction status.",
         }.get(sample.current_polarity, "")
-        if sample.current_polarity != "PAUSED":
+        if (
+            sample.current_polarity != "PAUSED"
+            and not sample.current_polarity.startswith("DIRECTION_REQUEST_")
+        ):
             self.polarity_warning.setText(warning)
             self.polarity_warning.setVisible(bool(warning))
         mins, seconds = divmod(int(elapsed), 60)
@@ -965,10 +969,16 @@ class Window(W.QMainWindow):
                 return
             if not await self.confirm_change(key, value, requested):
                 return
-            # The operator may have changed the instrument during confirmation.
-            if not await self.check_change(key, value):
-                return
-            await self.write_setting(key, value)
+            # Keep complete measurement cycles on either side of the mode change.
+            guard = self.meter.acquisition if key == DIRECTION else nullcontext()
+            async with guard:
+                # The operator may have changed the instrument during confirmation.
+                if not await self.check_change(key, value):
+                    return
+                if key == DIRECTION:
+                    # Even a failed readback can follow a successful write.
+                    self.measurement_gap(f"DIRECTION_REQUEST_{value}")
+                await self.write_setting(key, value)
         finally:
             self.pages.setEnabled(True)
             self.read_settings.setEnabled(True)
@@ -982,7 +992,7 @@ class Window(W.QMainWindow):
         if key == REMOTE and value == "1":
             warning = "\nThis locks local controls until BLE disconnect or a 3-second screen hold."
         if key == DIRECTION:
-            warning = "\nThis can change the sign of recorded current. Verify with a known load."
+            warning = "\nThis can change the sign of recorded current. Graphs and PC CSV will mark the request. Verify with a known load."
         if key.startswith("DATA:LOG:"):
             warning = "\nCIRC can overwrite meas.old. Event mirroring can overwrite events.old."
         if key == "SENS:VIB:RANG":

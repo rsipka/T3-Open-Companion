@@ -236,6 +236,38 @@ def test_entry_point(monkeypatch, tmp_path):
             await until(lambda: "uncertain" in window.polarity_warning.text())
             assert graphs.history[-1][1].current_polarity == "UNCERTAIN"
             await until(window.polarity_warning.isHidden)
+            window.group.setCurrentText("Current direction")
+            window.read_settings.click()
+            direction, change = window.options[ui.DIRECTION]
+            await until(lambda: change.isEnabled())
+            window.record.click()
+            await save_as("direction.csv")
+            await until(lambda: window.recording and window.rows)
+            direction.setCurrentText("REVERSED")
+            for answer in (ui.W.QMessageBox.Cancel, ui.W.QMessageBox.Yes):
+                change.click()
+                await until(lambda: ui.W.QApplication.activeModalWidget())
+                ui.W.QApplication.activeModalWidget().button(answer).click()
+                await until(lambda: change.isEnabled())
+            await until(lambda: (graphs.history[-1][1].amps or 0) > 0)
+            change.click()
+            await until(lambda: "already reports" in window.message.text())
+            window.record.click()
+            marker = "DIRECTION_REQUEST_REVERSED"
+            with (tmp_path / "direction.csv").open() as f:
+                rows = list(csv.DictReader(f))
+            indices = [i for i, r in enumerate(rows) if r["current_polarity"] == marker]
+            assert len(indices) == 1
+            index = indices[0]
+            assert 0 < index < len(rows) - 1
+            assert rows[index]["amps"] == rows[index]["volts"] == ""
+            assert float(rows[index - 1]["amps"]) < 0 < float(rows[index + 1]["amps"])
+            gaps = [
+                sample
+                for _, sample in graphs.history
+                if sample.current_polarity == marker
+            ]
+            assert len(gaps) == 1 and gaps[0].amps is None
             window.refresh.click()
             await until(lambda: window.save.isEnabled())
             window.save.click()
