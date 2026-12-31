@@ -493,8 +493,24 @@ def test_entry_point(monkeypatch, tmp_path):
                     during_stage.append(cmd)
                 return original_reply(cmd)
 
+            async def confirm_firmware(button, choice):
+                button.click()
+                await until(
+                    lambda: isinstance(
+                        ui.W.QApplication.activeModalWidget(), ui.W.QMessageBox
+                    )
+                )
+                box = ui.W.QApplication.activeModalWidget()
+                assert box.defaultButton() == box.button(ui.W.QMessageBox.Cancel)
+                assert advanced.image.digest in box.text()
+                assert window.status.text() in box.text()
+                box.button(choice).click()
+                await until(lambda: not advanced.busy)
+
+            await confirm_firmware(advanced.stage, ui.W.QMessageBox.Cancel)
+            assert link.client.ota == 0 and not link.client.stage
             link.reply = monitor_stage
-            await type_answer(advanced.stage, "STAGE")
+            await confirm_firmware(advanced.stage, ui.W.QMessageBox.Yes)
             link.reply = original_reply
             assert link.client.ota == 1, advanced.result.text()
             assert during_stage == [
@@ -507,7 +523,7 @@ def test_entry_point(monkeypatch, tmp_path):
             await until(lambda: graphs.history[-1][1].volts is not None)
             advanced.verify.click()
             await until(lambda: link.client.ota == 2 and not advanced.busy)
-            await type_answer(advanced.install, "INSTALL wrong")
+            await confirm_firmware(advanced.install, ui.W.QMessageBox.Cancel)
             assert not link.client.installed
             await answer(advanced.discard)
             await until(lambda: not advanced.busy and link.client.ota == 0)
@@ -534,7 +550,12 @@ def test_entry_point(monkeypatch, tmp_path):
                 dialog.accept()
                 await until(lambda: not tools.busy)
                 assert bool(link.logs) == (word != "ERASE")
-            window.connect_button.click()
+            window.tabs.setCurrentIndex(advanced.index)
+            await confirm_firmware(advanced.stage, ui.W.QMessageBox.Yes)
+            advanced.verify.click()
+            await until(lambda: link.client.ota == 2 and not advanced.busy)
+            await confirm_firmware(advanced.install, ui.W.QMessageBox.Yes)
+            assert link.client.installed and window.meter is None
             await until(window.mode.isEnabled)
             from unittest.mock import MagicMock
 

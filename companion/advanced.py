@@ -418,10 +418,9 @@ class Advanced:
 
     async def upload(self):
         image = self.selected()
-        if not await self.typed(
+        if not await self.w.tools.confirm(
             "Stage firmware",
-            f"Upload {image.model} firmware, {len(image.raw):,} bytes to flash? This stops peripherals. It will not install or clear logs.\nSHA-256 {image.digest}",
-            "STAGE",
+            f"Stage {len(image.raw):,} bytes of {image.model} firmware? This stops peripherals. Installation is separate and logs are preserved.\nSHA-256 {image.digest}",
         ):
             return
         self.stop.show()
@@ -480,10 +479,9 @@ class Advanced:
             raise ValueError(
                 "Verify the selected stage and enable local OTA ARM first."
             )
-        if not await self.typed(
+        if not await self.w.tools.confirm(
             "Install firmware and reboot",
-            f"Permanent {image.model} flash rewrite. A bad image or power loss can brick the meter. Confirm stable power, a recovery backup and a trusted publisher digest.\nSHA-256 {image.digest}",
-            "INSTALL " + image.digest[:8],
+            f"Install {image.model} firmware and reboot now? This permanently rewrites flash. A bad image or power loss can brick the meter. Check power, your recovery backup and the publisher’s digest.\nSHA-256 {image.digest}",
         ):
             return
         meter = self.w.meter
