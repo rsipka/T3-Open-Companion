@@ -149,7 +149,7 @@ def test_windows_manifest_after_smoke_tests(tmp_path, monkeypatch, failure, arch
             return
         assert Path(args[0]).is_file() and args[2] == "--smoke-test"
         models.append(args[1])
-        if failure == "simulator" and len(models) == 2:
+        if failure == "simulator" and args[1] == "--demo-b50":
             raise subprocess.CalledProcessError(1, args)
 
     main.__globals__["subprocess"] = SimpleNamespace(run=run)
@@ -176,7 +176,7 @@ def test_windows_manifest_after_smoke_tests(tmp_path, monkeypatch, failure, arch
         archive = out / f"t3-companion-{__version__}-windows-{arch}.zip"
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         assert manifest.read_bytes() == f"{digest}  {archive.name}\n".encode()
-    assert models == ["--demo", "--demo-xt369p"]
+    assert models == ["--demo", "--demo-xt369p", "--demo-b50"]
 
 
 def test_wheel_missing_license(monkeypatch, tmp_path):
