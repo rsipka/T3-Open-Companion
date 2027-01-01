@@ -16,16 +16,25 @@ def test_entry_point(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["companion", "--usb-scpi"])
     checks = []
     scans = []
+    release_scan = asyncio.Event()
+    discovery_events = []
 
     async def discover():
         scans.append(True)
         if len(scans) == 2:
             raise OSError("Bluetooth unavailable")
         if len(scans) == 3:
+            discovery_events.append("StartDiscovery")
             try:
-                await asyncio.Event().wait()
+                await release_scan.wait()
+                await asyncio.sleep(0.03)
             except asyncio.CancelledError:
-                return [("Stale", "old")]
+                discovery_events.append("cancelled")
+                raise
+            discovery_events.append("StopDiscovery")
+            return [("Stale", "old")]
+        if len(scans) == 4:
+            discovery_events.append("next scan")
         return [("B50_MTR", "test")]
 
     monkeypatch.setattr(ui, "discover", discover)
@@ -51,6 +60,18 @@ def test_entry_point(monkeypatch, tmp_path):
             window.mode.setCurrentIndex(2)
             await asyncio.sleep(0.05)
             assert not window.devices.count() and window.connect_button.isEnabled()
+            window.mode.setCurrentIndex(0)
+            await asyncio.sleep(0.05)
+            window.mode.setCurrentIndex(1)
+            window.mode.setCurrentIndex(0)
+            await asyncio.sleep(0.05)
+            assert len(scans) == 3 and discovery_events == ["StartDiscovery"]
+            release_scan.set()
+            await until(lambda: window.scan.isEnabled())
+            assert discovery_events == ["StartDiscovery", "StopDiscovery", "next scan"]
+            assert len(scans) == 4 and window.devices.count() == 1
+            assert window.devices.currentText() == "B50_MTR"
+            window.mode.setCurrentIndex(2)
             window.connect_button.click()
             await until(lambda: window.graphs.history)
             from companion import __version__
@@ -728,6 +749,7 @@ def test_entry_point(monkeypatch, tmp_path):
         except Exception as exc:  # noqa: BLE001 - propagate through the Qt event loop
             checks.append(exc)
         finally:
+            release_scan.set()
             window.close()
 
     original = ui.Window.show

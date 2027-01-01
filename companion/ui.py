@@ -59,6 +59,8 @@ class Window(W.QMainWindow):
         self.resize(1160, 790)
         self.jobs = set()
         self.scan_task = None
+        self.scan_jobs = set()
+        self.discovery_lock = asyncio.Lock()
         self.recovery = None
         self.ble_address = None
         self.meter = None
@@ -345,7 +347,8 @@ class Window(W.QMainWindow):
 
     def mode_changed(self):
         if self.scan_task is not None:
-            self.scan_task.cancel()
+            # Detach the view only. Cancelling during BlueZ StartDiscovery
+            # can lose the handle needed for StopDiscovery.
             self.finish_scan(self.scan_task)
         self.auto_reconnect.setVisible(self.mode.currentIndex() == 0)
         self.demo_model.setVisible(self.mode.currentIndex() == 2)
@@ -413,7 +416,6 @@ class Window(W.QMainWindow):
             task = asyncio.create_task(self.guarded(func, *args))
             self.jobs.add(task)
             task.add_done_callback(self.jobs.discard)
-            return task
 
     def connection_event(self, text):
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -456,7 +458,10 @@ class Window(W.QMainWindow):
         )
         self.devices.setPlaceholderText(text)
         self.message.setText(text)
-        self.scan_task = self.run(self.search, mode)
+        # A session disconnect cancels self.jobs, but must not interrupt discovery.
+        self.scan_task = asyncio.create_task(self.guarded(self.search, mode))
+        self.scan_jobs.add(self.scan_task)
+        self.scan_task.add_done_callback(self.scan_jobs.discard)
         self.scan_task.add_done_callback(self.finish_scan)
 
     def finish_scan(self, task):
@@ -473,14 +478,18 @@ class Window(W.QMainWindow):
 
     async def search(self, mode):
         try:
-            results = (
-                await discover() if mode == 0 else await asyncio.to_thread(candidates)
-            )
+            if mode == 0:
+                async with self.discovery_lock:
+                    if self.closing or asyncio.current_task() is not self.scan_task:
+                        return
+                    results = await discover()
+            else:
+                results = await asyncio.to_thread(candidates)
         except Exception:
             if asyncio.current_task() is self.scan_task:
                 raise
             return
-        # A cancelled backend may still deliver results after a mode switch.
+        # A previous scan may finish after a mode switch.
         if asyncio.current_task() is not self.scan_task:
             return
         for label, device in results:
@@ -1117,6 +1126,7 @@ class Window(W.QMainWindow):
             for task in self.jobs:
                 task.cancel()
             await asyncio.gather(*self.jobs, return_exceptions=True)
+        await asyncio.gather(*self.scan_jobs, return_exceptions=True)
         self.done.set()
         self.close()
 
