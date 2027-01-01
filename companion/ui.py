@@ -18,7 +18,7 @@ from .device_ui import DeviceTools
 from .editors import editor
 from .graphs import METRICS, Graphs
 from .management import recording_csv
-from .models import BOARDS
+from .models import B50, BOARDS, T3_BOARD
 from .sensors import Sensors
 from .settings import DIRECTION, GROUPS, NOTES, REMOTE, SCREEN, SETTINGS, SWITCH, THEME
 from .storage import publish
@@ -271,6 +271,7 @@ class Window(W.QMainWindow):
         self.pages = W.QStackedWidget()
         self.group.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.options = {}
+        self.notes = {}
         self.readbacks = {}
         self.loaded = {}
         for group, settings in GROUPS.items():
@@ -301,11 +302,29 @@ class Window(W.QMainWindow):
             if group == "Locks":
                 self.lock_status = W.QLabel()
                 box.addWidget(self.lock_status)
-            note = W.QLabel(NOTES[group])
+            note = W.QLabel()
+            self.notes[group] = note
             note.setWordWrap(True)
             box.addWidget(note)
             box.addStretch()
         layout.addWidget(self.pages)
+        self.set_board_notes(T3_BOARD)
+
+    def set_board_notes(self, board):
+        for group, label in self.notes.items():
+            label.setText(
+                NOTES[group].format(
+                    screen=board.screen_unlock, remote=board.remote_unlock
+                )
+            )
+        if board == B50:
+            self.notes["Current direction"].setText(
+                "B50 AUTO uses normal polarity regardless of the barometer. REVERSED changes the sign. Verify with a known load. This does not zero the meter or save calibration."
+            )
+            self.notes["Appearance"].setText(
+                self.notes["Appearance"].text()
+                + " Set screen-off time on the B50 under Settings → Display."
+            )
 
     def build_console(self):
         layout = self.page("SCPI console")
@@ -495,6 +514,7 @@ class Window(W.QMainWindow):
             self.polarity_warning.hide()
             self.graphs.clear()
             self.graphs.set_board(meter.board)
+            self.set_board_notes(meter.board)
             self.tools.connected()
             self.start = time.monotonic()
             self.message.setText(
@@ -502,6 +522,7 @@ class Window(W.QMainWindow):
             )
             self.meter = meter
             self.advanced.update_target()
+            self.tools.trace_panel.setVisible(meter.has_trace)
             self.run(self.poll)
         finally:
             if not self.meter:
@@ -570,6 +591,7 @@ class Window(W.QMainWindow):
                     self.connection_state("Live")
                     self.meter = meter
                     self.advanced.update_target()
+                    self.tools.trace_panel.setVisible(meter.has_trace)
                     self.connection_event(f"Reconnected • {address} • {identity}")
                     self.message.setText(
                         "Measurements resumed • Check interrupted operations before retrying"
@@ -835,6 +857,7 @@ class Window(W.QMainWindow):
         self.refresh.setEnabled(False)
         self.save.setEnabled(False)
         self.tools.actions.setEnabled(False)
+        self.tools.trace_panel.setEnabled(False)
         self.tools.info.setEnabled(False)
         self.tools.sync.setEnabled(False)
         self.pages.setEnabled(False)
@@ -850,6 +873,7 @@ class Window(W.QMainWindow):
             self.message.setText(f"Saved {len(data):,} bytes to {path}")
         finally:
             self.tools.actions.setEnabled(True)
+            self.tools.trace_panel.setEnabled(True)
             self.tools.info.setEnabled(True)
             self.tools.sync.setEnabled(True)
             self.pages.setEnabled(True)
@@ -988,9 +1012,9 @@ class Window(W.QMainWindow):
         warning = ""
         command = self.meter.setting_command(key, value)
         if key == SCREEN and value == "1":
-            warning = "\nThis survives disconnect. Hold the left button for 2 seconds to unlock locally."
+            warning = f"\nThis survives disconnect. {self.meter.board.screen_unlock} to unlock locally."
         if key == REMOTE and value == "1":
-            warning = "\nThis locks local controls until BLE disconnect or a 3-second screen hold."
+            warning = f"\nThis locks local controls until BLE disconnect. {self.meter.board.remote_unlock} to unlock locally."
         if key == DIRECTION:
             warning = "\nThis can change the sign of recorded current. Graphs and PC CSV will mark the request. Verify with a known load."
         if key.startswith("DATA:LOG:"):
@@ -1081,9 +1105,10 @@ def main():
     window = Window()
     window.show()
     smoke = "--smoke-test" in sys.argv
-    if smoke or "--demo" in sys.argv or "--demo-xt369p" in sys.argv:
-        if "--demo-xt369p" in sys.argv:
-            window.demo_model.setCurrentText("XT369P")
+    demo = next((name for name in BOARDS if f"--demo-{name.lower()}" in sys.argv), None)
+    if smoke or "--demo" in sys.argv or demo:
+        if demo:
+            window.demo_model.setCurrentText(demo)
         window.mode.setCurrentIndex(2)
         QTimer.singleShot(0, window.connect_button.click)
     with loop:

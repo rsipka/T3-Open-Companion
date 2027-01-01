@@ -59,7 +59,7 @@ def main():
         if (exe.parent / "LICENSE").read_bytes() != Path("LICENSE").read_bytes():
             raise SystemExit("Missing or incorrect license in Windows ZIP")
         third_party.verify(exe.parent, notices)
-        for model in ("--demo", "--demo-xt369p"):
+        for model in ("--demo", "--demo-xt369p", "--demo-b50"):
             subprocess.run(
                 [str(exe), model, "--smoke-test"],
                 cwd=tmp,

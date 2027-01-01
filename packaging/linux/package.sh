@@ -30,7 +30,7 @@ cat > "$prefix/share/applications/$desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$app_name
-Comment=Plot and record ATORCH T3 and XT369P readings
+Comment=Plot and record ATORCH T3, XT369P and B50 readings
 Exec=$name
 Icon=$id
 Terminal=false
@@ -93,7 +93,7 @@ Priority: optional
 Installed-Size: $(du -sk "$prefix" | cut -f1)
 Depends: libc6 (>= 2.39), libgl1, libegl1, libdbus-1-3, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1, libxcb-shape0, libxcb-xinerama0, libx11-xcb1, libfontconfig1, libglib2.0-0t64
 Recommends: bluez
-Description: Desktop measurement and logging for ATORCH T3 and XT369P meters
+Description: Desktop measurement and logging for ATORCH T3, XT369P and B50 meters
 EOF
 dpkg-deb --root-owner-group -Zzstd --build "$root" "$out/${name}_${version}-1_$deb_arch.deb"
 

@@ -1,8 +1,8 @@
 # T3 Open Companion
 
-Plot live power measurements, compare sensor readings and save sessions from an ATORCH T3 running [open firmware v0.6.1](https://github.com/ksstech/ate-atorch-t3-open/tree/v0.6.1) or an XT369P running the experimental `feat/xt369p-support` firmware. Companion runs locally. Direct Bluetooth needs no account, internet connection or gateway.
+Plot live power measurements, compare sensor readings and save sessions from an ATORCH T3 running [open firmware v0.6.1](https://github.com/ksstech/ate-atorch-t3-open/tree/v0.6.1) or an XT369P or B50 running its model-specific experimental open firmware. Companion runs locally. Direct Bluetooth needs no account, internet connection or gateway.
 
-**Companion v0.7.5** · Python 3.11–3.12 · Linux, Windows and macOS
+**Companion v0.7.6** · Python 3.11–3.12 · Linux, Windows and macOS
 
 [Quick start](#quick-start) · [Connect a meter](#connect-a-meter) · [User guide](docs/guide.md) · [Advanced tools](docs/advanced.md) · [Build and test](docs/development.md)
 
@@ -53,7 +53,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m companion --demo
 ```
 
-Use `python -m companion --demo-xt369p` to try the XT369P. Remove `--demo` to open the connection screen. If you already built the Linux bundle, run `./dist/T3-Companion/T3-Companion` from the project directory.
+Use `python -m companion --demo-xt369p` to try the XT369P or `python -m companion --demo-b50` for the B50. Remove `--demo` to open the connection screen. If you already built the Linux bundle, run `./dist/T3-Companion/T3-Companion` from the project directory.
 
 Click the **version badge** beside the app name to see the application version, target firmware, connected instrument and runtime. **Copy version info** excludes the instrument identifier. For the CLI, run `python -m companion --version` in the activated environment.
 
@@ -63,7 +63,7 @@ Click the **version badge** beside the app name to see the application version, 
 | --- | --- |
 | Bluetooth LE | Choose **Bluetooth LE → Scan**, select the meter and click **Connect**. Linux uses BlueZ. On macOS, grant Bluetooth access to the app or terminal. |
 | Raspberry Pi gateway | Choose **TCP gateway**, enter the host and port (default `5026`), then connect. The [gateway](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/scpi/pi-gateway.md) uses plaintext TCP and accepts one client. Use a trusted network. |
-| Simulator | Select **Simulator**, choose **T3** or **XT369P**, then click **Connect** or launch with `--demo`. Settings and recordings on the simulated device reset on reconnect. Files exported to your computer remain there. |
+| Simulator | Select **Simulator**, choose **T3**, **XT369P** or **B50**, then click **Connect** or launch with `--demo`. Settings and recordings on the simulated device reset on reconnect. Files exported to your computer remain there. |
 | USB serial | Experimental, enabled with `--usb-scpi` for compatible bridges or development firmware. **The side HID port on v0.6.1 cannot stream measurements.** See [USB requirements](docs/usb.md). |
 
 Companion targets the open SCPI firmware. The original factory binary protocol is unsupported.
@@ -76,8 +76,11 @@ Companion reads `*IDN?` on every connection and shows the reply in the header. T
 | --- | --- | --- | --- |
 | T3 v0.6.1 | `T3_MTR` | Available | 1 mA |
 | XT369P development branch | `XT_MTR` | Disabled in graphs, blank in CSV | 2 mA |
+| B50 development branch | `B50_MTR` | Disabled in graphs, blank in CSV | 1 mA |
 
-For XT369P, use direct BLE first. The branch's Pi gateway still expects a T3 identity during resynchronization. XT369P support was tested with simulated replies based on firmware commit `a853b59`. Physical hardware and recovery remain unverified. [Firmware precautions](docs/advanced.md#firmware) apply to both boards.
+For XT369P, use direct BLE first. The branch's Pi gateway still expects a T3 identity during resynchronization. XT369P support was tested with simulated replies based on firmware commit `a853b59`. Physical hardware and recovery remain unverified. [Firmware precautions](docs/advanced.md#firmware) apply to all models.
+
+**B50** support follows `feat/b50-support` at `c0d845d`. Use direct BLE and the B50 build only. The meter has two keys and no touchscreen. See [B50 controls and raw traces](docs/guide.md#b50-controls-and-raw-traces). Companion does not treat the D5P or B369 as a B50.
 
 ## Try a measurement session
 

@@ -13,7 +13,7 @@ from companion import calibration as cal
 from companion import capture
 from companion import firmware as fw
 from companion.demo import Demo
-from companion.models import T3_BOARD, XT369P
+from companion.models import B50, T3_BOARD, XT369P
 from companion.t3 import T3
 from companion.transport import Session
 
@@ -51,7 +51,7 @@ def test_bad_package(index):
         fw.inspect_image(bytes(raw))
 
 
-@pytest.mark.parametrize("board", [T3_BOARD, XT369P])
+@pytest.mark.parametrize("board", [T3_BOARD, XT369P, B50])
 async def test_update_simulator(board):
     demo = Demo(board)
     files = demo.logs.copy()
@@ -238,14 +238,31 @@ async def test_diagnostics_query_only():
 
 @pytest.mark.parametrize(
     "marker",
-    [b"", b"ATORCH,T3,ATORCH,XT369P,", b"ATORCH,T3,\0XT369P_BLE\0", b"\0T3_BLE\0"],
+    [
+        b"",
+        b"ATORCH,B50,ATORCH,XT369P,",
+        b"ATORCH,T3,\0B50_BLE\0",
+        b"ATORCH,T3,ATORCH,XT369P,",
+        b"ATORCH,T3,\0XT369P_BLE\0",
+        b"\0T3_BLE\0",
+    ],
 )
 def test_ambiguous_or_unknown_target(marker):
     with pytest.raises(ValueError, match="target"):
         fw.inspect_image(package(marker))
 
 
-@pytest.mark.parametrize("board,wrong", [(T3_BOARD, XT369P), (XT369P, T3_BOARD)])
+@pytest.mark.parametrize(
+    "board,wrong",
+    [
+        (T3_BOARD, XT369P),
+        (XT369P, T3_BOARD),
+        (B50, T3_BOARD),
+        (B50, XT369P),
+        (XT369P, B50),
+        (T3_BOARD, B50),
+    ],
+)
 async def test_cross_flash_rejected_before_write(board, wrong):
     demo = Demo(board)
     demo.send = AsyncMock(wraps=demo.send)

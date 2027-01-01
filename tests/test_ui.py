@@ -657,7 +657,7 @@ def test_entry_point(monkeypatch, tmp_path):
             channel = window.graphs.slots[0].channel
             dp = channel.findData("dp_volts")
             channel.setCurrentIndex(dp)
-            for model in ("XT369P", "T3"):
+            for model in ("XT369P", "B50", "T3"):
                 window.demo_model.setCurrentText(model)
                 window.connect_button.click()
                 await until(lambda: window.meter and window.graphs.history)
@@ -665,7 +665,26 @@ def test_entry_point(monkeypatch, tmp_path):
                 assert not window.demo_model.isEnabled()
                 assert channel.model().item(dp).isEnabled() == (model == "T3")
                 assert window.values["amps"].text().startswith("-")
-                if model == "XT369P":
+                assert window.tools.trace_panel.isHidden() == (model != "B50")
+                assert ("Brightness (BR)" in window.notes["Locks"].text()) == (
+                    model == "B50"
+                )
+                if model == "B50":
+                    window.group.setCurrentText("Appearance")
+                    window.read_settings.click()
+                    await until(lambda: window.options["DISP:BRIG"][1].isEnabled())
+                    assert not window.options["DISP:FONT"][1].isEnabled()
+                    assert window.options["DISP:THEM"][0].findText("BLACK") >= 0
+                    window.tools.trace_button.click()
+                    await until(lambda: ui.W.QApplication.activeModalWidget())
+                    box = ui.W.QApplication.activeModalWidget()
+                    assert box.findChild(ui.W.QTableWidget).rowCount() == 12
+                    box.accept()
+                    await save_as("trace.csv")
+                    await until(lambda: (tmp_path / "trace.csv").exists())
+                    with (tmp_path / "trace.csv").open() as stream:
+                        assert next(csv.DictReader(stream))["current_mA"] == "-420"
+                if model != "T3":
                     assert not advanced.stage.isEnabled()
                     assert not advanced.install.isEnabled()
                     assert channel.currentIndex() != dp

@@ -22,6 +22,7 @@ smoke() {
         "$(dirname "$(readlink -f "$1")")/../lib/t3-companion"
     [[ $("$1" --version) == "$app_name $version" ]]
     timeout 30 "$1" --demo-xt369p --smoke-test
+    timeout 30 "$1" --demo-b50 --smoke-test
 }
 "$out/$base.AppImage" --appimage-extract > /dev/null
 smoke "$work/squashfs-root/AppRun"

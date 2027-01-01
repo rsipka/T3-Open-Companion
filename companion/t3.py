@@ -1,4 +1,4 @@
-"""Shared T3 and XT369P open firmware profile."""
+"""Shared T3, XT369P and B50 open firmware profile."""
 
 import asyncio
 import csv
@@ -20,6 +20,9 @@ PATHS = {
     "SYST:LOCK:REAS": r"SYST(?:EM)?:LOCK:REAS(?:ON)?",
     THEME: r"DISP(?:LAY)?:THEM(?:E)?",
     "DISP:THEM:CAT": r"DISP(?:LAY)?:THEM(?:E)?:CAT(?:ALOG)?",
+    "DISP:BRIG": r"DISP(?:LAY)?:BRIG(?:HTNESS)?",
+    "TRAC:STAT": r"TRAC(?:E)?:STAT(?:US)?",
+    "TRAC:DATA": r"TRAC(?:E)?:DATA",
     "DISP:FONT": r"DISP(?:LAY)?:FONT",
     "DISP:UNIT": r"DISP(?:LAY)?:UNIT(?:S)?",
     DIRECTION: r"SENS(?:E)?:CURR(?:ENT)?:REV(?:ERSE)?",
@@ -252,6 +255,38 @@ class T3:
         if key == "DISP:HOME" and "DISP:UNIT?" in self.commands:
             return choices + ("BIG",)
         return choices
+
+    @property
+    def has_trace(self):
+        return {"TRAC:STAT?", "TRAC:DATA?"} <= self.commands
+
+    async def trace_window(self, start):
+        """One firmware reply only. The raw ring has no stable sample IDs."""
+        if not self.has_trace or not isinstance(start, int) or not 0 <= start < 5000:
+            raise ValueError("Unsupported trace or invalid start index")
+        status = await self.query("TRAC:STAT?")
+        if not re.fullmatch(r"[0-9]+(?:,[0-9]+){3}", status):
+            raise ValueError("Invalid trace status")
+        count, capacity, rate, span = map(int, status.split(","))
+        if not 0 <= count <= capacity <= 5000 or capacity == 0:
+            raise ValueError("Invalid trace capacity")
+        if start >= count:
+            raise ValueError(
+                f"Trace contains {count} samples. Choose a lower index or wait for samples."
+            )
+        header, *pairs = (await self.query(f"TRAC:DATA? {start},12")).split(";")
+        if not re.fullmatch(r"[0-9]+,[0-9]+", header):
+            raise ValueError("Invalid trace header")
+        size, total = map(int, header.split(","))
+        if not (1 <= size == len(pairs) <= 12 and start + size <= total <= capacity):
+            raise ValueError("Incomplete trace or buffer reset. Read again.")
+        rows = []
+        for index, pair in enumerate(pairs, start):
+            if not re.fullmatch(r"-?[0-9]{1,10},-?[0-9]{1,10}", pair):
+                raise ValueError("Invalid voltage/current trace pair")
+            mv, ma = map(int, pair.split(","))
+            rows.append((index, mv, ma))
+        return count, capacity, rate, span, rows
 
     async def diagnostics(self):
         details = {}

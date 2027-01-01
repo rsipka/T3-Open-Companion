@@ -75,3 +75,18 @@ async def test_catalogue_revalidated_before_write():
         with pytest.raises(ValueError):
             await meter.setting(THEME, "GREEN")
     assert not any(c.kwargs.get("write") for c in session.query.await_args_list)
+
+
+@pytest.mark.parametrize(
+    "data", ["2,5;12,-34", "1,0;12,-34", "1,5;nan,-34", "1,5;12,0;12,1", "0,0"]
+)
+async def test_bad_trace_window(data):
+    session = AsyncMock()
+    meter = T3(session)
+    with pytest.raises(ValueError):
+        await meter.trace_window(0)
+    session.query.assert_not_awaited()
+    meter.commands = advertised("TRAC:STAT?,TRACe:DATA?")
+    session.query.side_effect = ["5,5000,100,50", data]
+    with pytest.raises(ValueError):
+        await meter.trace_window(0)

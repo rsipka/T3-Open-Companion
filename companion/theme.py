@@ -40,7 +40,7 @@ def about(window):
     details = [
         ("Application", __version__),
         ("License", "AGPL-3.0-or-later"),
-        ("Firmware target", f"T3 Open v{FIRMWARE_TARGET} · XT369P branch"),
+        ("Firmware target", f"T3 Open v{FIRMWARE_TARGET} · XT369P / B50 branches"),
         ("Connected instrument", window.status.text() if window.meter else "None"),
         ("Platform", f"{platform.system()} {platform.machine()}"),
         ("Runtime", f"Python {platform.python_version()}   ·   Qt {qVersion()}"),

@@ -5,14 +5,23 @@ import pytest
 
 from companion import transport
 from companion.demo import Demo
-from companion.models import XT369P, identify_model
+from companion.models import B50, XT369P, identify_model
 from companion.t3 import T3, snapshot
 
 XT_REPLY = "5.123456,-0.125,0.64,1,2,9.91E37,9.91E37,25.1"
 
 
 @pytest.mark.parametrize(
-    "line", ["ATORCH,XT369,s,v", "OTHER,T3,s,v", "ATORCH,T3,,v", "ATORCH,XT369P,s"]
+    "line",
+    [
+        "ATORCH,D5P,s,v",
+        "ATORCH,B369,s,v",
+        "ATORCH,B50_BLE,s,v",
+        "ATORCH,XT369,s,v",
+        "OTHER,T3,s,v",
+        "ATORCH,T3,,v",
+        "ATORCH,XT369P,s",
+    ],
 )
 def test_bad_identity(line):
     with pytest.raises(ValueError):
@@ -34,6 +43,24 @@ def test_xt_snapshot():
             snapshot(bad, XT369P)
 
 
+async def test_b50_cycle_and_controls():
+    meter = T3(transport.Session(Demo(B50)))
+    assert (await meter.identify()).startswith("ATORCH,B50,")
+    assert meter.board == B50
+    assert await meter.setting("SENS:CURR:DEAD") == "1.00"
+    sample = (await meter.read_cycle(set(), set(), {})).sample
+    assert sample.amps < 0 and sample.current_polarity == "OK"
+    assert sample.csv_values()[5:7] == (None, None)
+    assert await meter.setting("DISP:THEM", "BLACK") == "BLACK"
+    assert await meter.setting("DISP:BRIG") == "50"
+    assert await meter.setting("DISP:BRIG", "10") == "10"
+    with pytest.raises(ValueError):
+        await meter.setting("DISP:BRIG", "15")
+    with pytest.raises(ValueError):
+        await meter.setting("DISP:FONT")
+    assert (await meter.trace_window(4999))[-1] == [(4999, 5008, -430)]
+
+
 async def test_xt_cycle():
     meter = T3(transport.Session(Demo(XT369P)))
     assert (await meter.identify()).startswith("ATORCH,XT369P,")
@@ -45,7 +72,7 @@ async def test_xt_cycle():
 
 async def test_scan_by_name_and_service(monkeypatch):
     adverts = {}
-    for name in ("T3_MTR", "XT_MTR", "bridge", "unrelated"):
+    for name in ("T3_MTR", "XT_MTR", "B50_MTR", "bridge", "unrelated"):
         adverts[name] = (
             SimpleNamespace(address=name, name=name),
             SimpleNamespace(
@@ -60,6 +87,7 @@ async def test_scan_by_name_and_service(monkeypatch):
     assert [dev.name for _, dev in await transport.discover()] == [
         "T3_MTR",
         "XT_MTR",
+        "B50_MTR",
         "bridge",
     ]
 

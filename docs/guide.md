@@ -6,7 +6,7 @@
 
 **USB** — firmware v0.6.1 requires BLE or a TCP gateway for live data. The optional `--usb-scpi` mode is for a compatible serial bridge or future CDC firmware. See [USB setup and firmware findings](usb.md).
 
-- **Bluetooth LE** — enable Bluetooth, click **Scan**, select the meter by its address or platform identifier, then click **Connect**. The scan lists `T3_MTR`, `XT_MTR` and Nordic UART candidates. The app checks `*IDN?` for an ATORCH T3 or XT369P with serial and firmware version before polling. Linux needs BlueZ and access to system D-Bus. On macOS grant Bluetooth permission to the terminal or app. Check that the meter's access list permits this computer and that a gateway or phone isn't occupying the connection.
+- **Bluetooth LE** — enable Bluetooth, click **Scan**, select the meter by its address or platform identifier, then click **Connect**. The scan lists `T3_MTR`, `XT_MTR`, `B50_MTR` and Nordic UART candidates. The app checks `*IDN?` for an ATORCH T3, XT369P or B50 with serial and firmware version before polling. Linux needs BlueZ and access to system D-Bus. On macOS grant Bluetooth permission to the terminal or app. Check that the meter's access list permits this computer and that a gateway or phone isn't occupying the connection.
 - **TCP gateway** — enter a trusted Pi hostname or IP and port (default 5026). The upstream service accepts one client. Use a trusted network since this is a plaintext socket. The gateway may independently sync the clock and forward events. For a strict query-only check use direct Bluetooth.
 - **Live** — set **Graphs** to 1–9 and choose each channel independently. Three or more graphs use two columns. Scroll for additional rows. Reducing the count hides the last plots and retains their channel choices for this session. Choose from 31 numeric channels. The original nine use one electrical snapshot. Additional sensor channels request only the required queries, sharing each vector reply across plots. Poll delay ranges from 100 ms to 5 seconds and excludes transmission time. Voltage, signed current, power, energy and temperature come directly from the meter. Resistance is the absolute voltage/current ratio, unavailable below 1 mA in magnitude. The app preserves the sign reported by the meter and never zeros current automatically. Firmware sign conventions, self-draw, offsets and physical current direction still need bench verification.
 - **Record CSV** — choose a new local filename. Each row has a host UTC timestamp, V, A, W, Ah, Wh, D+ and D− in volts, °C and derived Ω, followed by optional sensor fields. Rows flush immediately. Stop recording before opening the file in another tool. Manual disconnect closes the file. Bluetooth recovery keeps it open.
@@ -48,9 +48,17 @@ Extra queries run serially each cycle, including during electrical backoff. The 
 
 Both CSV formats keep their original first ten columns and append the same optional columns, including `band_01` through `band_32` in ascending frequency order. Each optional field has a corresponding `*_offset_s` column. Add the offset in seconds to the row’s `utc` or `elapsed_s` value (receipt of the electrical reply, or cycle start when the electrical query was skipped) to obtain the sensor reply time. For example, a pressure offset of 0.125 means the pressure reply arrived 125 ms later. All fields in a vector reply share one offset. Unselected or unavailable measurements are blank. A failed query that returned an invalid reply can still have an offset. For device timestamps, each `*_ms` value has a corresponding `*_synced` flag indicating Unix time (1) or uptime (0).
 
-### XT369P readings
+### XT369P and B50 readings
 
-The firmware handles voltage scaling, signed current and accelerometer orientation. Companion applies no additional correction. Only the two USB data fields of an XT369P snapshot may contain the unavailable value `9.91E37`. Companion leaves `dp_volts` and `dm_volts` empty in exports and switches any selected D+ or D− graph to voltage or current. Reconnecting a T3 makes both choices available again. The simulator uses the board’s factory deadband. Connecting never writes that value to the meter.
+The firmware handles voltage scaling, signed current and accelerometer orientation. Companion applies no additional correction. Only the two USB data fields of an XT369P or B50 snapshot may contain the unavailable value `9.91E37`. Companion leaves `dp_volts` and `dm_volts` empty in exports and switches any selected D+ or D− graph to voltage or current. Reconnecting a T3 makes both choices available again. The simulator uses the board’s factory deadband. Connecting never writes that value to the meter.
+
+### B50 controls and raw traces
+
+On the B50, hold **Brightness (BR)** alone for two seconds to toggle key lock. Hold **Function (FN)** alone for three seconds to release remote lockout. Holding both keys together can start the bootloader. AUTO uses normal current polarity on this model. Check the sign and scaling with a known load. The B50 lacks a haptic motor but still has a vibration sensor.
+
+**Instrument → Appearance** reads the meter’s theme catalogue, including BLACK. Brightness is available in 10% steps when the firmware advertises `DISP:BRIG?` and its setter. Dimming can introduce 10 and 20 kHz tones in microphone readings. The B50 branch has no font selector. Set the screen-off timer locally in **Settings → Display**.
+
+**Device → Raw trace** appears when the meter advertises both trace queries. Choose a zero-based start index and read up to 12 voltage and signed current pairs. Export CSV saves the displayed values in mV and mA without another query. The count, capacity, sample rate and span come from a separate status query before the read. The live circular buffer can shift even within one reply. Index 0 is the oldest entry at read time. Avoid stitching windows together or treating indices as timestamps. The trace has no polarity flags.
 
 ### Current polarity
 
@@ -78,7 +86,7 @@ Each group reads only its own settings. Missing or invalid responses leave the a
 | --- | --- |
 | Meter | Home layout, rotation, averaging, sample rate, bus and shunt conversion times in µs (sent together), current deadband in mA |
 | Locks | Screen lock and remote lockout, with the last reported lock reasons |
-| Appearance | Colour themes from the meter, smooth or pixel font, and V/A/W letters on the home screen |
+| Appearance | Colour themes from the meter, brightness, smooth or pixel font where supported, and V/A/W letters on the home screen |
 | Current direction | AUTO (board detection), NORMAL (manual) or REVERSED (manual) |
 | Vibration | Monitor on/off, full scale in g, RMS threshold in mg |
 | Microphone | Monitor on/off, gain, ADC rate, DC blocker, FFT size and window |
@@ -87,7 +95,7 @@ Each group reads only its own settings. Missing or invalid responses leave the a
 
 **Firmware support.** Select a group and click **Read group from meter**. Companion checks advertised commands at connection time. Firmware v0.6.1 supports remote lockout. Screen lock is available on the T3 and XT369P hold-bar development branches. [Firmware PR #7](https://github.com/ksstech/ate-atorch-t3-open/pull/7) adds appearance controls. BIG has no separate command header, so Companion offers it under **Meter → Home layout** when the meter advertises the home unit letters query. A custom build with only that query might reject BIG. Companion verifies the layout after writing.
 
-**Unlocking the meter.** Screen lock (`LOCAL`) survives Bluetooth disconnect. Hold the left button alone for two seconds to toggle it, or turn off **Screen lock** in Companion. Remote lockout (`REMOTE`) clears on BLE disconnect or a three-second screen hold. Busy operations can also lock the meter. Read the group again after local changes. Turning off one lock leaves other reasons intact.
+**Unlocking the meter.** Screen lock (`LOCAL`) survives Bluetooth disconnect. Hold the left button (BR on B50) alone for two seconds to toggle it, or turn off **Screen lock** in Companion. Remote lockout (`REMOTE`) clears on BLE disconnect or a three-second screen hold (hold FN for three seconds on B50). Busy operations can also lock the meter. Read the group again after local changes. Turning off one lock leaves other reasons intact.
 
 **Changing direction.** PC recording can continue during a change. Only changes requested through Companion’s Instrument tab produce markers. Stop standalone device logging first if you need a single sign convention. Verify the sign with a known load afterward. Selecting either manual mode disables AUTO even if the sign stays the same. Re-select AUTO to return to board detection. Applying these settings does not store calibration or change previous samples.
 

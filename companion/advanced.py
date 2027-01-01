@@ -111,7 +111,7 @@ class Advanced:
 
         panel = self.panel(
             "Firmware",
-            "Use only a trusted AC707N T3O1 package. Verify the SHA-256 with the publisher. Keep stable power and a recovery backup. Staging stops peripherals. Installation rewrites flash and reboots the meter. XT369P recovery is unverified.",
+            "Use only a trusted AC707N T3O1 package. Verify the SHA-256 with the publisher. Keep stable power and a recovery backup. Staging stops peripherals. Installation rewrites flash and reboots the meter. XT369P and B50 recovery is unverified.",
         )
         line = self.row(panel)
         self.check = self.add(line, "Read status", self.ota_status)

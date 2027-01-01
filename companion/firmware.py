@@ -75,7 +75,7 @@ def inspect_image(raw):
         or binascii.crc_hqx(app, 0) != dcrc
     ):
         raise ValueError("Firmware payload failed length or checksum verification")
-    # Both boards use AC707N. Inspect the decompressed IDN format string,
+    # All supported boards use AC707N. Inspect the decompressed IDN format string,
     # and count legacy BLE markers as evidence of a conflicting target.
     targets = [
         b

@@ -41,6 +41,9 @@ OPTIONAL = {
             "CLASSIC",
             ("CLASSIC", "DARK", "LIGHT", "AMBER", "GREEN", "VIOLET"),
         ),
+        "DISP:BRIG": Setting(
+            "Brightness · %", "50", tuple(str(n) for n in range(10, 101, 10))
+        ),
         "DISP:FONT": Setting("Font", "PIXEL", ("PIXEL", "SMOOTH")),
         "DISP:UNIT": Setting("Home unit letters", "1", SWITCH),
     },
@@ -119,8 +122,8 @@ GROUPS = {
 }
 SETTINGS = {key: spec for group in GROUPS.values() for key, spec in group.items()}
 NOTES = {
-    "Locks": "Screen lock stays on after disconnect. Hold the left button for 2 seconds to toggle it locally. Remote lockout clears on BLE disconnect or a 3-second screen hold. Busy operations can also lock the controls.",
-    "Appearance": "These preferences are saved on the meter. Change the home layout under Meter.",
+    "Locks": "Screen lock stays on after disconnect. {screen} to toggle it locally. Remote lockout clears on BLE disconnect. {remote} to clear it locally. Busy operations can also lock the controls.",
+    "Appearance": "These preferences are saved on the meter. Change the home layout under Meter. Below 100% brightness the backlight may add 10 and 20 kHz tones to microphone readings.",
     "Current direction": "AUTO uses board detection. NORMAL and REVERSED override detection and affect signed measurements. Verify with a known load. This does not zero the meter or save calibration.",
     "Meter": "The meter sample rate is separate from PC polling. High rates may need shorter conversions or less averaging. Deadband suppresses small currents.",
     "Vibration": "Changing range clears the vibration FIFO and may lower the threshold. Maximum threshold is 1,000 mg per g of range.",

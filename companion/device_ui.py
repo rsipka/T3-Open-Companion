@@ -78,6 +78,18 @@ class DeviceTools:
         self.info = self.button(line, "Read device info", self.refresh_device)
         self.sync = self.button(line, "Sync UTC from PC…", self.sync_clock)
         line.addStretch()
+        self.trace_panel = W.QWidget()
+        trace_line = W.QHBoxLayout(self.trace_panel)
+        trace_line.setContentsMargins(0, 0, 0, 0)
+        trace_line.addWidget(plain("Raw trace · start index (0 = oldest)"))
+        self.trace_start = W.QSpinBox()
+        self.trace_start.setRange(0, 4999)
+        trace_line.addWidget(self.trace_start)
+        self.trace_button = self.button(
+            trace_line, "Read up to 12 samples…", self.read_trace
+        )
+        trace_line.addStretch()
+        device.addWidget(self.trace_panel)
         self.details = W.QFormLayout()
         self.details.setVerticalSpacing(12)
         device.addLayout(self.details)
@@ -100,6 +112,7 @@ class DeviceTools:
             return
         self.busy = True
         self.actions.setEnabled(False)
+        self.trace_panel.setEnabled(False)
         self.info.setEnabled(False)
         self.sync.setEnabled(False)
         try:
@@ -107,10 +120,13 @@ class DeviceTools:
         finally:
             self.busy = False
             self.actions.setEnabled(True)
+            self.trace_panel.setEnabled(True)
             self.info.setEnabled(True)
             self.sync.setEnabled(True)
 
     def controls(self, online):
+        self.trace_panel.hide()
+        self.trace_start.setValue(0)
         for widget in self.online_buttons:
             widget.setEnabled(online)
         self.watching = False
@@ -143,6 +159,50 @@ class DeviceTools:
         box.setText(self.window.status.text() + "\n\n" + description)
         box.setDefaultButton(W.QMessageBox.Cancel)
         return await self.window.dialog(box) == W.QMessageBox.Yes
+
+    async def read_trace(self):
+        start = self.trace_start.value()
+        meter = self.window.meter
+        count, capacity, rate, span, rows = await meter.trace_window(start)
+        box = W.QDialog(self.window)
+        box.setWindowTitle(f"{meter.board.name} · Raw voltage and current")
+        layout = W.QVBoxLayout(box)
+        layout.addWidget(
+            plain(
+                f"Before read · {count:,} / {capacity:,} samples · {rate} Hz · {span:,} ms"
+            )
+        )
+        table = W.QTableWidget(len(rows), 3)
+        table.setHorizontalHeaderLabels(
+            ["Buffer index", "Voltage (mV)", "Current (mA)"]
+        )
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(W.QHeaderView.Stretch)
+        table.setEditTriggers(W.QAbstractItemView.NoEditTriggers)
+        for i, row in enumerate(rows):
+            for col, value in enumerate(row):
+                table.setItem(i, col, W.QTableWidgetItem(str(value)))
+        layout.addWidget(table)
+        layout.addWidget(
+            plain(
+                "The buffer rotates while being read. Indices are relative to the oldest sample. Timing and polarity status are unavailable."
+            )
+        )
+        buttons = W.QDialogButtonBox(W.QDialogButtonBox.Close)
+        buttons.addButton("Export CSV…", W.QDialogButtonBox.AcceptRole)
+        buttons.accepted.connect(box.accept)
+        buttons.rejected.connect(box.reject)
+        layout.addWidget(buttons)
+        box.resize(520, 540)
+        if await self.window.dialog(box):
+            path = await self.window.destination(f"{meter.board.name}-trace.csv")
+            if path:
+                output = io.StringIO(newline="")
+                writer = csv.writer(output)
+                writer.writerow(("buffer_index", "voltage_mV", "current_mA"))
+                writer.writerows(rows)
+                publish(path, output.getvalue().encode("ascii"))
+                self.window.message.setText(f"Saved {len(rows)} raw samples to {path}")
 
     async def refresh_device(self):
         self.reset_info()

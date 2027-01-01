@@ -6,7 +6,7 @@ from collections import deque
 
 from .demo_advanced import DemoAdvanced
 from .management import LOG_FILES, RECORD, crc8
-from .models import T3_BOARD
+from .models import B50, T3_BOARD
 from .settings import DIRECTION, REMOTE, SCREEN, SETTINGS, THEME
 from .transport import ReplyReader
 
@@ -18,6 +18,8 @@ class Demo:
         self.reader = ReplyReader()
         self.settings = {k: spec.default for k, spec in SETTINGS.items()}
         self.settings["SENS:CURR:DEAD"] = board.deadband_ma
+        if board == B50:
+            self.settings.pop("DISP:FONT")
         self.settings[DIRECTION] = "0"
         self.settings[DIRECTION + ":AUTO"] = "1"
         self.logs = {
@@ -122,13 +124,14 @@ class Demo:
                 "SYSTem:LOCK[:STATe]",
                 "SYSTem:LOCK:SCReen",
                 "DISPlay:THEMe",
-                "DISPlay:FONT",
+                "DISPlay:BRIGhtness" if self.board == B50 else "DISPlay:FONT",
                 "DISPlay:UNITs",
                 "SENSe:CURRent:REVerse",
                 "SENSe:CURRent:REVerse:AUTO",
             ]
             return ",".join(
                 [
+                    *(["TRACe:STATus?", "TRACe:DATA?"] if self.board == B50 else []),
                     "*IDN?",
                     "FETCh?",
                     "SENSe:CURRent:REVerse:BOARD?",
@@ -140,7 +143,23 @@ class Demo:
                 ]
             )
         if cmd == "DISP:THEM:CAT?":
-            return ",".join(SETTINGS[THEME].choices)
+            names = list(SETTINGS[THEME].choices)
+            if self.board == B50:
+                names.insert(1, "BLACK")
+            return ",".join(names)
+        if self.board == B50 and cmd == "TRAC:STAT?":
+            rate = int(self.settings["SENS:SAMP:RATE"])
+            return f"5000,5000,{rate},{5000000 // rate}"
+        if self.board == B50 and cmd.startswith("TRAC:DATA?"):
+            args = cmd.partition(" ")[2].split(",")
+            start = int(args[0] or 0)
+            count = int(args[1]) if len(args) > 1 else 12
+            sign = 1 if self.settings[DIRECTION] == "1" else -1
+            rows = [
+                f";{5000 + 2 * (i % 9)},{sign * (420 + 2 * (i % 11))}"
+                for i in range(start, min(5000, start + count))
+            ]
+            return f"{len(rows)},5000" + "".join(rows)
         if cmd == "SYST:LOCK:REAS?":
             return (
                 ",".join(
