@@ -58,6 +58,7 @@ class Window(W.QMainWindow):
         self.setWindowIcon(theme.mark())
         self.resize(1160, 790)
         self.jobs = set()
+        self.scan_task = None
         self.recovery = None
         self.ble_address = None
         self.meter = None
@@ -99,7 +100,7 @@ class Window(W.QMainWindow):
         self.devices.setSizeAdjustPolicy(
             W.QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
-        self.scan = button("Scan", lambda: self.run(self.search))
+        self.scan = button("Scan", self.start_scan)
         self.auto_reconnect = W.QCheckBox("Auto-reconnect")
         self.auto_reconnect.setChecked(True)
         self.auto_reconnect.setToolTip(
@@ -118,12 +119,12 @@ class Window(W.QMainWindow):
             self.mode,
             self.demo_model,
             self.devices,
-            self.scan,
-            self.auto_reconnect,
             self.host,
             self.port,
-            None,
             self.connect_button,
+            self.auto_reconnect,
+            None,
+            self.scan,
         )
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.mode_changed()
@@ -343,6 +344,9 @@ class Window(W.QMainWindow):
         row(layout, self.command, self.send)
 
     def mode_changed(self):
+        if self.scan_task is not None:
+            self.scan_task.cancel()
+            self.finish_scan(self.scan_task)
         self.auto_reconnect.setVisible(self.mode.currentIndex() == 0)
         self.demo_model.setVisible(self.mode.currentIndex() == 2)
         usb = self.mode.currentIndex() == 3
@@ -360,6 +364,8 @@ class Window(W.QMainWindow):
             )
         for widget in (self.host, self.port):
             widget.setVisible(self.mode.currentIndex() == 1)
+        if hasattr(self, "message") and self.mode.currentIndex() == 0:
+            self.start_scan()
 
     def controls(self, online):
         self.tools.controls(online)
@@ -407,6 +413,7 @@ class Window(W.QMainWindow):
             task = asyncio.create_task(self.guarded(func, *args))
             self.jobs.add(task)
             task.add_done_callback(self.jobs.discard)
+            return task
 
     def connection_event(self, text):
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -430,31 +437,68 @@ class Window(W.QMainWindow):
             elif func in (self.connect_meter, self.search):
                 self.connection_event(f"Connection failed • {reason}")
 
-    async def search(self):
+    def start_scan(self):
+        if (
+            self.closing
+            or self.scan_task
+            or not self.scan.isEnabled()
+            or not self.connect_button.isEnabled()
+        ):
+            return
+        mode = self.mode.currentIndex()
+        if mode not in (0, 3):
+            return
         self.scan.setEnabled(False)
-        self.mode.setEnabled(False)
         self.connect_button.setEnabled(False)
         self.devices.clear()
-        self.message.setText("Scanning for five seconds…")
+        text = (
+            "Scanning for five seconds…" if mode == 0 else "Listing USB serial ports…"
+        )
+        self.devices.setPlaceholderText(text)
+        self.message.setText(text)
+        self.scan_task = self.run(self.search, mode)
+        self.scan_task.add_done_callback(self.finish_scan)
+
+    def finish_scan(self, task):
+        if task is not self.scan_task:
+            return
+        self.scan_task = None
+        self.devices.setPlaceholderText(
+            "Select a USB SCPI bridge"
+            if self.mode.currentIndex() == 3
+            else "Scan for a nearby meter"
+        )
+        self.scan.setEnabled(True)
+        self.connect_button.setEnabled(True)
+
+    async def search(self, mode):
         try:
-            if self.mode.currentIndex() == 3:
-                self.message.setText("Listing USB serial ports…")
-                for label, port in await asyncio.to_thread(candidates):
-                    self.devices.addItem(label, port)
-                self.devices.setCurrentIndex(-1)
-                self.message.setText(
-                    f"{self.devices.count()} USB serial port(s). Select only a known SCPI bridge. T3 v0.6.1 HID is unsupported."
-                )
-                return
-            for label, device in await discover():
-                self.devices.addItem(label, device)
+            results = (
+                await discover() if mode == 0 else await asyncio.to_thread(candidates)
+            )
+        except Exception:
+            if asyncio.current_task() is self.scan_task:
+                raise
+            return
+        # A cancelled backend may still deliver results after a mode switch.
+        if asyncio.current_task() is not self.scan_task:
+            return
+        for label, device in results:
+            self.devices.addItem(label, device)
+        if mode == 3:
+            self.devices.setCurrentIndex(-1)
+            self.message.setText(
+                f"{self.devices.count()} USB serial port(s). Select only a known SCPI bridge. T3 v0.6.1 HID is unsupported."
+            )
+        elif results:
             self.devices.setCurrentIndex(0)
             self.message.setText(
                 f"{self.devices.count()} candidate(s) found. Check the address before connecting."
             )
-        finally:
-            for widget in (self.scan, self.mode, self.connect_button):
-                widget.setEnabled(True)
+        else:
+            self.message.setText(
+                "No meters found. Check Bluetooth and click Scan to retry."
+            )
 
     def toggle(self):
         self.connect_button.setEnabled(False)
@@ -1111,5 +1155,7 @@ def main():
             window.demo_model.setCurrentText(demo)
         window.mode.setCurrentIndex(2)
         QTimer.singleShot(0, window.connect_button.click)
+    else:
+        QTimer.singleShot(0, window.start_scan)
     with loop:
         loop.run_until_complete(smoke_test(window) if smoke else window.done.wait())

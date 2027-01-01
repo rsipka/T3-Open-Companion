@@ -13,8 +13,22 @@ from companion import ui
 
 def test_entry_point(monkeypatch, tmp_path):
     """Run the actual module with a Qt timer driving the visible window."""
-    monkeypatch.setattr(sys, "argv", ["companion", "--demo", "--usb-scpi"])
+    monkeypatch.setattr(sys, "argv", ["companion", "--usb-scpi"])
     checks = []
+    scans = []
+
+    async def discover():
+        scans.append(True)
+        if len(scans) == 2:
+            raise OSError("Bluetooth unavailable")
+        if len(scans) == 3:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return [("Stale", "old")]
+        return [("B50_MTR", "test")]
+
+    monkeypatch.setattr(ui, "discover", discover)
 
     async def until(predicate):
         async with asyncio.timeout(4):
@@ -23,6 +37,21 @@ def test_entry_point(monkeypatch, tmp_path):
 
     async def exercise(window):
         try:
+            await until(lambda: scans and window.scan.isEnabled())
+            assert len(scans) == 1 and window.devices.currentText() == "B50_MTR"
+            assert window.connect_button.x() < window.scan.x()
+            assert window.meter is None
+            window.scan.click()
+            await until(lambda: window.scan.isEnabled())
+            assert "Bluetooth unavailable" in window.message.text()
+            window.mode.setCurrentIndex(1)
+            window.mode.setCurrentIndex(0)
+            await until(lambda: len(scans) == 3)
+            assert not window.connect_button.isEnabled() and window.mode.isEnabled()
+            window.mode.setCurrentIndex(2)
+            await asyncio.sleep(0.05)
+            assert not window.devices.count() and window.connect_button.isEnabled()
+            window.connect_button.click()
             await until(lambda: window.graphs.history)
             from companion import __version__
 
@@ -757,9 +786,13 @@ async def exercise_recovery(window, monkeypatch, tmp_path, until, save_as):
     monkeypatch.setattr(ui, "Nordic", Link)
     monkeypatch.setattr(ui, "rediscover", find)
     monkeypatch.setattr(ui, "RETRY_DELAYS", (0.01, 0.02))
+
+    async def discover():
+        return [("T3", stale)]
+
+    monkeypatch.setattr(ui, "discover", discover)
     window.mode.setCurrentIndex(0)
-    window.devices.addItem("T3", stale)
-    window.devices.setCurrentIndex(0)
+    await until(lambda: window.devices.count() and window.connect_button.isEnabled())
     window.rate.setCurrentIndex(0)
     window.tabs.setCurrentIndex(0)
     window.connect_button.click()

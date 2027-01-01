@@ -61,7 +61,7 @@ Click the **version badge** beside the app name to see the application version, 
 
 | Connection | How to connect |
 | --- | --- |
-| Bluetooth LE | Choose **Bluetooth LE → Scan**, select the meter and click **Connect**. Linux uses BlueZ. On macOS, grant Bluetooth access to the app or terminal. |
+| Bluetooth LE | Companion scans on startup and when you select **Bluetooth LE**. Choose the meter and click **Connect**. Use **Scan** to refresh. Linux uses BlueZ. On macOS, grant Bluetooth access to the app or terminal. |
 | Raspberry Pi gateway | Choose **TCP gateway**, enter the host and port (default `5026`), then connect. The [gateway](https://github.com/ksstech/ate-atorch-t3-open/blob/v0.6.1/docs/scpi/pi-gateway.md) uses plaintext TCP and accepts one client. Use a trusted network. |
 | Simulator | Select **Simulator**, choose **T3**, **XT369P** or **B50**, then click **Connect** or launch with `--demo`. Settings and recordings on the simulated device reset on reconnect. Files exported to your computer remain there. |
 | USB serial | Experimental, enabled with `--usb-scpi` for compatible bridges or development firmware. **The side HID port on v0.6.1 cannot stream measurements.** See [USB requirements](docs/usb.md). |
