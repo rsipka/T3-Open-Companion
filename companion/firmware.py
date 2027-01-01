@@ -33,6 +33,20 @@ class Image(NamedTuple):
         return (len(self.raw), len(self.raw), zlib.crc32(self.raw))
 
 
+def supported_lzma(body, length):
+    """Limits of the decoder on the meter (t3_ota.c), checked on the 13-byte LZMA header."""
+    if len(body) < 13:
+        return False
+    props, dictionary, declared = struct.unpack_from("<BIQ", body)
+    if declared not in (length, 0xFFFFFFFFFFFFFFFF):
+        return False
+    if props >= 9 * 5 * 5:
+        return False
+    lc, lp, pb = props % 9, props // 9 % 5, props // 45
+    # t3_ota.c treats a zero dictionary field as one byte.
+    return lc + lp <= 3 and pb <= 4 and max(dictionary, 1) <= 32768
+
+
 def inspect_image(raw):
     if not 77 < len(raw) <= MAX_SIZE:
         raise ValueError("Invalid OTA package length")
@@ -60,7 +74,7 @@ def inspect_image(raw):
         or n != len(body)
         or header_crc != zlib.crc32(raw[:60])
         or zlib.crc32(body) != packed_crc
-        or body[:5] != b"\x5d\x00\x80\x00\x00"
+        or not supported_lzma(body, length)
     ):
         raise ValueError(
             "Expected a valid T3O1 AC707N package. Raw app and slot binaries cannot be installed directly."

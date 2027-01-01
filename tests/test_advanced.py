@@ -18,12 +18,12 @@ from companion.t3 import T3
 from companion.transport import Session
 
 
-def package(marker=b"ATORCH,T3,"):
+def package(marker=b"ATORCH,T3,", **lzma_settings):
     raw = marker.ljust(64, b"\x00") + bytes(range(256)) * 4
     zipped = lzma.compress(
         raw,
         format=lzma.FORMAT_ALONE,
-        filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 32768}],
+        filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 32768} | lzma_settings],
     )
     header = struct.pack(
         "<4sHHIIIIIHH8s20s",
@@ -49,6 +49,44 @@ def test_bad_package(index):
     raw[index] ^= 1
     with pytest.raises(ValueError):
         fw.inspect_image(bytes(raw))
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"lc": 3, "lp": 0, "pb": 2},
+        {"lc": 2, "lp": 1, "pb": 1},
+        {"lc": 0, "lp": 3, "pb": 4},
+        {"dict_size": 4096},
+    ],
+)
+@pytest.mark.parametrize("board", [T3_BOARD, XT369P, B50])
+def test_supported_compression(settings, board):
+    raw = package(board.marker, **settings)
+    if settings == {"lc": 2, "lp": 1, "pb": 1}:
+        assert raw[64:69] == bytes.fromhex("3800800000")
+    assert fw.inspect_image(raw).model == board.name
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"dict_size": 65536}, {"lc": 4}, {"lc": 3, "lp": 1}, {"lp": 4, "lc": 0}],
+)
+def test_unsupported_compression(settings):
+    raw = package(**settings)
+    with pytest.raises(ValueError):
+        fw.inspect_image(raw)
+
+
+def test_lzma_decoder_limits():
+    def valid(props=0x38, dictionary=32768, declared=64):
+        return fw.supported_lzma(struct.pack("<BIQ", props, dictionary, declared), 64)
+
+    assert valid() and valid(0x5D) and valid(dictionary=0)
+    assert not valid(225)
+    assert not valid(dictionary=32769)
+    assert not valid(declared=65)
+    assert not fw.supported_lzma(bytes(12), 64)
 
 
 @pytest.mark.parametrize("board", [T3_BOARD, XT369P, B50])
